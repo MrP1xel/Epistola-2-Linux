@@ -10,6 +10,7 @@ pub mod ics;
 pub mod media;
 pub mod mime;
 pub mod model;
+pub mod parcel;
 pub mod query;
 pub mod text;
 

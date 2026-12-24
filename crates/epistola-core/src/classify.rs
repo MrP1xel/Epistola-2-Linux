@@ -127,6 +127,9 @@ pub fn classify(s: &Signals) -> Classification {
     if any_phrase(&subject, INVOICE_SUBJECT) || any_phrase(&text, INVOICE_TEXT) {
         return verdict(Transactions, Some(Invoices), "Facture détectée");
     }
+    if crate::parcel::Notice::recognise(s.from_addr, s.subject, 0).is_some() {
+        return verdict(Transactions, Some(Parcels), format!("Colis ou commande : {}", if s.from_name.trim().is_empty() { s.from_addr } else { s.from_name.trim() }));
+    }
     let promo_subject = any_phrase(&subject, PROMO);
     if any_phrase(&text, PARCEL_TEXT) || (any_phrase(&subject, PARCEL_SUBJECT) && !promo_subject) {
         // Un proche qui parle d'un colis reste une personne.

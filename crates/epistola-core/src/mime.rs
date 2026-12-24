@@ -94,7 +94,7 @@ fn body(m: &Message, html: bool) -> Option<String> {
 pub fn plain_text(m: &Message) -> String {
     body(m, false)
         .filter(|t| !t.trim().is_empty())
-        .or_else(|| body(m, true).map(|h| mail_parser::decoders::html::html_to_text(&h)))
+        .or_else(|| body(m, true).map(|h| html_text(&h)))
         .unwrap_or_default()
 }
 
@@ -204,6 +204,11 @@ pub fn inline_images(raw: &[u8]) -> HashMap<String, String> {
             })
         })
         .collect()
+}
+
+/// Texte seul d'une version HTML.
+pub fn html_text(html: &str) -> String {
+    mail_parser::decoders::html::html_to_text(html)
 }
 
 #[cfg(test)]

@@ -2,6 +2,7 @@
 
 use crate::app::{Act, Msg};
 use crate::widgets::*;
+use epistola_core::parcel::{Badge, STEPS, Tone};
 use epistola_core::{Account, Category, MessageId, View, text};
 use epistola_store::MessageRow;
 use relm4::Sender;
@@ -93,7 +94,7 @@ impl MessageList {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
             let Some(data) = item.item().and_downcast::<glib::BoxedAnyObject>() else { return };
             let data = data.borrow::<Item>();
-            item.set_accessible_label(&format!("{}{}, {}, {}", if data.row.is_read { "" } else { "Non lu, " }, data.who, data.row.subject, data.time));
+            item.set_accessible_label(&format!("{}{}, {}, {}{}", if data.row.is_read { "" } else { "Non lu, " }, data.who, data.row.subject, data.time, data.row.parcel.as_ref().map_or(String::new(), |b| format!(", {}", b.text))));
             item.set_child(Some(&build_row(&data, &s, &sel, item)));
         });
         factory.connect_unbind(|_, item| {
@@ -281,6 +282,26 @@ fn info(r: &MessageRow, accounts: &[Account], show_account: bool) -> String {
     parts.join(" · ")
 }
 
+/// Pastille « En livraison · Livraison aujourd'hui », suivie des étapes franchies.
+fn parcel(b: &Badge) -> gtk::Box {
+    let tone = match b.tone {
+        Tone::OnItsWay => "on-its-way",
+        Tone::Delivered => "delivered",
+        Tone::Late => "late",
+        Tone::Cancelled => "cancelled",
+    };
+    let pill = gtk::Box::builder().css_classes(["ep-parcel", tone]).spacing(6).halign(gtk::Align::Start).build();
+    pill.append(&ellipsis(&b.text, &[]));
+    if b.step > 0 {
+        let steps = gtk::Box::builder().spacing(2).valign(gtk::Align::Center).tooltip_text(format!("Étape {} sur {STEPS}", b.step)).build();
+        for i in 0..STEPS {
+            steps.append(&gtk::Box::builder().css_classes(if i < b.step { vec!["step", "reached"] } else { vec!["step"] }).build());
+        }
+        pill.append(&steps);
+    }
+    pill
+}
+
 fn build_row(d: &Item, sender: &Sender<Msg>, selection: &gtk::MultiSelection, item: &gtk::ListItem) -> gtk::Box {
     let r = &d.row;
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -300,7 +321,10 @@ fn build_row(d: &Item, sender: &Sender<Msg>, selection: &gtk::MultiSelection, it
     top.append(&label(&d.time, &["info"]));
     texts.append(&top);
     texts.append(&ellipsis(if r.subject.is_empty() { "(sans objet)" } else { &r.subject }, &["subject"]));
-    if !r.snippet.is_empty() {
+    if let Some(b) = &r.parcel {
+        // Pour ces mails, l'extrait ne serait que des liens.
+        texts.append(&parcel(b));
+    } else if !r.snippet.is_empty() {
         let s = ellipsis(&r.snippet, &["snippet"]);
         s.set_wrap(true);
         s.set_wrap_mode(gtk::pango::WrapMode::WordChar);

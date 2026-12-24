@@ -467,8 +467,11 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, sender: &Send
     page.add(&look);
 
     let mail = adw::PreferencesGroup::builder().title("Courrier").build();
-    mail.add(&combo(store, sender, "Notifications", "notify", &[("primary", "Principale seulement"), ("all", "Tous les nouveaux mails"), ("none", "Aucune")], 0));
+    mail.add(&combo(store, sender, "Notifications", "notify", &[("all", "Tous les nouveaux mails"), ("primary", "Principale seulement"), ("none", "Aucune")], 0));
     mail.add(&combo(store, sender, "Délai pour annuler un envoi", "undo_send", &[("0", "Désactivé"), ("5", "5 secondes"), ("10", "10 secondes"), ("30", "30 secondes")], 1));
+    let background = combo(store, sender, "Quand la fenêtre est fermée", "background", &[("off", "Quitter Epistola"), ("on", "Continuer à relever")], 0);
+    background.set_subtitle("Continuer permet d'être prévenu fenêtre fermée. Ctrl+Q quitte vraiment.");
+    mail.add(&background);
     let players = combo(store, sender, "Vidéos YouTube et cartes", "players", &[("auto", "Affichées d'office"), ("ask", "Sur demande"), ("never", "Jamais")], 0);
     players.set_subtitle("Les afficher contacte YouTube ou Google");
     mail.add(&players);

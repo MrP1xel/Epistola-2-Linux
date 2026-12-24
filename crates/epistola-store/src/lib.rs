@@ -10,6 +10,8 @@ pub use list::{Counts, ListQuery, MessageDetail, MessageRow, ThreadItem};
 
 use epistola_core::*;
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -33,6 +35,8 @@ const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_initial.sql"), in
 pub struct Store {
     pub(crate) db: Connection,
     path: Option<PathBuf>,
+    /// Mails déjà examinés pour le suivi des colis, relus quand leur corps arrive.
+    pub(crate) parcels: RefCell<HashMap<MessageId, (bool, Option<parcel::Notice>)>>,
 }
 
 pub fn now() -> i64 {
@@ -100,7 +104,7 @@ impl Store {
             tx.pragma_update(None, "user_version", i as i64 + 1)?;
         }
         tx.commit()?;
-        Ok(Self { db, path })
+        Ok(Self { db, path, parcels: RefCell::default() })
     }
 
     // --- Comptes ---------------------------------------------------------

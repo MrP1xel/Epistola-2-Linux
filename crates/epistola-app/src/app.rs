@@ -91,6 +91,7 @@ pub enum Msg {
     PickReminder,
     Preferences,
     Shortcuts,
+    Quit,
     AddAccount,
     RemoveAccount(AccountId),
     AccountsChanged,
@@ -100,7 +101,7 @@ pub enum Msg {
 
 pub const SHORTCUTS: &[(&str, &str)] = &[
     ("↑ ↓ ou J K", "Message suivant ou précédent"), ("Entrée", "Aller au message, ouvrir un brouillon"),
-    ("Ctrl+N", "Nouveau message"), ("Ctrl+R", "Répondre"), ("Ctrl+Maj+R", "Répondre à tous"), ("Ctrl+L", "Transférer"),
+    ("Ctrl+N", "Nouveau message"), ("Ctrl+Q", "Quitter"), ("Ctrl+R", "Répondre"), ("Ctrl+Maj+R", "Répondre à tous"), ("Ctrl+L", "Transférer"),
     ("E ou Ctrl+Maj+A", "Archiver"), ("Suppr", "Corbeille"), ("Maj+Suppr", "Supprimer définitivement"),
     ("F", "Signaler"), ("U", "Lu / non lu"), ("S", "Rappeler"), ("Ctrl+K ou /", "Rechercher"), ("Ctrl+A", "Tout sélectionner"),
     ("Alt+0", "Toutes les boîtes"), ("Alt+1 à Alt+9", "Un compte"), ("F5", "Relever"), ("F9", "Colonne de gauche"),
@@ -124,6 +125,11 @@ pub struct App {
     open: Option<MessageId>,
     options: Options,
     body_error: Option<String>,
+    /// Notifications affichées, à retirer dès que leur message est lu.
+    notified: Vec<MessageId>,
+    /// Fait sortir « aujourd'hui » et « demain » de la liste à minuit.
+    today: chrono::NaiveDate,
+    demo: bool,
     refresh_queued: bool,
     sender: Sender<Msg>,
 }
@@ -204,6 +210,9 @@ impl Component for App {
             open: None,
             options: Options::default(),
             body_error: None,
+            notified: Vec::new(),
+            today: chrono::Local::now().date_naive(),
+            demo: init.demo,
             refresh_queued: false,
             sender: input.clone(),
         };
@@ -219,6 +228,11 @@ impl Component for App {
             // Des préférences de fenêtre perdues ne justifient pas d'empêcher la fermeture.
             let _ = s.set_setting("window", &format!("{width}x{height}"));
             let _ = s.set_setting("list_width", &list_root.width().to_string());
+            // Fenêtre cachée : l'application continue à relever le courrier.
+            if s.setting("background").ok().flatten().as_deref() == Some("on") {
+                w.set_visible(false);
+                return glib::Propagation::Stop;
+            }
             glib::Propagation::Proceed
         });
         let s = input.clone();
@@ -467,7 +481,17 @@ impl App {
                 self.refresh_queued = false;
                 self.refresh(w);
             }
+            Msg::Quit => {
+                // Passe par la fermeture pour garder la taille de la fenêtre.
+                root.close();
+                relm4::main_application().quit();
+            }
             Msg::Tick => {
+                let today = chrono::Local::now().date_naive();
+                if today != self.today {
+                    self.today = today;
+                    self.refresh(w);
+                }
                 let due = self.store.borrow_mut().wake_reminders()?;
                 if !due.is_empty() {
                     self.notify(&due, "Rappel");
@@ -600,6 +624,7 @@ impl App {
         w.sidebar.set_status(&self.accounts, &self.states, self.last_sync);
         self.set_status(w, None);
         self.refresh_list(w);
+        self.update_desktop();
     }
 
     fn refresh_list(&mut self, w: &mut Widgets) {
@@ -915,8 +940,8 @@ impl App {
         Ok(())
     }
 
-    fn notify(&self, ids: &[MessageId], title: &str) {
-        let mode = self.setting("notify", "primary");
+    fn notify(&mut self, ids: &[MessageId], title: &str) {
+        let mode = self.setting("notify", "all");
         if mode == "none" {
             return;
         }
@@ -927,18 +952,47 @@ impl App {
             .map(|m| m.row)
             .filter(|r| title == "Rappel" || mode == "all" || r.is_vip || r.category == Some(Category::Primary))
             .collect();
+        drop(store);
         let app = relm4::main_application();
         if rows.len() > 3 {
             let n = gio::Notification::new(&format!("{} nouveaux messages", rows.len()));
+            let mut senders: Vec<&str> = Vec::new();
+            for r in &rows {
+                if !senders.contains(&r.from.display()) {
+                    senders.push(r.from.display());
+                }
+            }
+            let more = senders.len().saturating_sub(4);
+            senders.truncate(4);
+            n.set_body(Some(&(senders.join(", ") + &if more > 0 { format!(" et {more} autre{}", if more > 1 { "s" } else { "" }) } else { String::new() })));
             app.send_notification(Some("new-mail"), &n);
             return;
         }
         for r in rows {
             let n = gio::Notification::new(&if title == "Rappel" { format!("Rappel : {}", r.from.display()) } else { r.from.display().to_owned() });
-            n.set_body(Some(&r.subject));
+            let subject = if r.subject.is_empty() { "(sans objet)" } else { &r.subject };
+            n.set_body(Some(&if r.snippet.is_empty() { subject.to_owned() } else { format!("{subject}\n{}", r.snippet) }));
             n.set_default_action_and_target_value("app.open-message", Some(&r.id.to_variant()));
             app.send_notification(Some(&format!("mail-{}", r.id)), &n);
+            self.notified.push(r.id);
         }
+    }
+
+    /// Badge de l'icône, et notifications des messages lus entre-temps, ici ou ailleurs.
+    fn update_desktop(&mut self) {
+        if self.demo {
+            return;
+        }
+        let store = self.store.borrow();
+        crate::badge::show(store.count(None, &View::Inbox, true).unwrap_or(0));
+        let app = relm4::main_application();
+        self.notified.retain(|id| {
+            let waiting = store.message(*id).is_ok_and(|m| !m.row.is_read);
+            if !waiting {
+                app.withdraw_notification(&format!("mail-{id}"));
+            }
+            waiting
+        });
     }
 
     fn toast(&self, w: &Widgets, text: &str) {
@@ -1125,6 +1179,7 @@ fn actions(root: &adw::ApplicationWindow, s: &Sender<Msg>) {
         ("sidebar", Msg::ToggleSidebar, &["F9"]),
         ("preferences", Msg::Preferences, &["<Ctrl>comma"]),
         ("shortcuts", Msg::Shortcuts, &["<Ctrl>question"]),
+        ("quit", Msg::Quit, &["<Ctrl>q"]),
     ];
     for (name, msg, accels) in list {
         let a = gio::SimpleAction::new(name, None);

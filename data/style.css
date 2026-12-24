@@ -57,6 +57,19 @@
 .ep-row .subject { font-weight: 600; font-size: 13.5px; }
 .ep-row .snippet { color: @ep_muted; font-size: 13px; }
 .ep-row .info { color: @ep_muted; font-size: 11.5px; }
+/* État d'un colis : reste lisible aussi sur la ligne sélectionnée. */
+.ep-parcel { background: #FFF3D1; border: 1px solid #E6C878; border-radius: 999px; padding: 2px 9px; margin: 2px 0; }
+.ep-row .ep-parcel label, .ep-list > row:selected .ep-row .ep-parcel label { color: #6B4500; font-size: 11.5px; font-weight: bold; }
+.ep-parcel .step { min-width: 9px; min-height: 5px; border-radius: 3px; background: rgba(107,69,0,.18); }
+.ep-parcel .reached { background: #E8890C; }
+.ep-parcel.delivered { background: #DCF3E5; border-color: #8FCFA9; }
+.ep-row .ep-parcel.delivered label, .ep-list > row:selected .ep-row .ep-parcel.delivered label { color: #0F5132; }
+.ep-parcel.delivered .reached { background: #198754; }
+.ep-parcel.late { background: #FDE2DF; border-color: #EBA69F; }
+.ep-row .ep-parcel.late label, .ep-list > row:selected .ep-row .ep-parcel.late label { color: #8A1C12; }
+.ep-parcel.late .reached { background: #D13B2E; }
+.ep-parcel.cancelled { background: #E9E9E9; border-color: #C4C4C4; }
+.ep-row .ep-parcel.cancelled label, .ep-list > row:selected .ep-row .ep-parcel.cancelled label { color: #444444; }
 .ep-dot { border-radius: 999px; min-width: 10px; min-height: 10px; background: @ep_wax; }
 .ep-list > row:selected .ep-row { background: @ep_wax; color: @ep_on_wax; }
 .ep-list > row:selected .ep-row label { color: @ep_on_wax; }

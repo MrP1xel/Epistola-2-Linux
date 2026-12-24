@@ -227,3 +227,26 @@ fn deleting_an_account_removes_everything() {
     s.delete_account(a).unwrap();
     assert!(search(&s, "bonjour").is_empty());
 }
+
+#[test]
+fn every_mail_of_a_parcel_follows_it() {
+    let (mut s, a, inbox) = setup();
+    let mail = |uid, subject: &str, ago: i64| NewMessage {
+        headers: Headers { date: Some(now() - ago), ..msg(inbox, uid, "shipment-tracking@amazon.fr", subject).headers },
+        received: now() - ago,
+        snippet: "N° de commande 404-1234567-7654321".into(),
+        ..msg(inbox, uid, "", "")
+    };
+    s.ingest(a, inbox, &[mail(1, "Expédié : « Lampe »", 90_000), msg(inbox, 2, "claire@x.test", "Bonjour")]).unwrap();
+    let shown = |s: &Store| -> Vec<Option<String>> { s.list(&query(View::Parcels)).unwrap().into_iter().map(|r| r.parcel.map(|p| p.text)).collect() };
+    assert_eq!(shown(&s), [Some("Colis expédié".into())]);
+
+    // Le corps, arrivé plus tard, donne la date.
+    let id = s.list(&query(View::Parcels)).unwrap()[0].id;
+    s.save_body(id, &BodyUpdate { html: Some("<p>Nouvelle date : <b>après-demain</b></p>".into()), ..Default::default() }).unwrap();
+    assert_eq!(shown(&s), [Some("Colis expédié · Livraison demain".into())]);
+
+    s.ingest(a, inbox, &[mail(3, "Livré : « Lampe »", 60)]).unwrap();
+    assert_eq!(shown(&s), [Some("Colis livré".into()), Some("Colis livré".into())]);
+    assert!(s.list(&query(View::Inbox)).unwrap().iter().any(|r| r.subject == "Bonjour" && r.parcel.is_none()));
+}

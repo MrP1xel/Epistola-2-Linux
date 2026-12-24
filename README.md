@@ -45,6 +45,8 @@ Le courrier est dans `~/.local/share/epistola2` et `~/.cache/epistola2`.
 
 - Réception IMAP avec notification immédiate (IDLE), dossiers, étiquettes Gmail, envoi SMTP
 - Toute la réception, ou triée en Principale, Transactions, Mises à jour et Promotions, avec les boîtes Colis et Factures. Les détails d'un message disent pourquoi il a été classé là.
+- Suivi des colis dans la liste (« En livraison · Livraison aujourd'hui »), d'après les mails d'Amazon, Colissimo, Chronopost, Mondial Relay, DPD, UPS… Aucun transporteur n'est interrogé.
+- Notification à chaque nouveau mail et nombre de non lus sur l'icône (docks d'Ubuntu, de Zorin OS et de KDE). Un réglage permet de continuer fenêtre fermée.
 - Archiver, supprimer, déplacer, étiqueter, signaler et rappeler plus tard, avec annulation. Les actions faites hors ligne partent à la reconnexion.
 - Recherche dans les messages téléchargés : `from:claire has:attachment before:2026-12-01 -promo`
 - Rédaction en Markdown léger, brouillons enregistrés tout seuls, annulation d'envoi pendant 5 secondes

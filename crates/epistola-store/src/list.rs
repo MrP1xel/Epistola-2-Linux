@@ -8,6 +8,7 @@ use epistola_core::*;
 use rusqlite::types::Value;
 use rusqlite::{Row, params, params_from_iter};
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 #[derive(Debug, Clone)]
 pub struct ListQuery {
@@ -37,6 +38,8 @@ pub struct MessageRow {
     pub thread_count: i64,
     pub is_vip: bool,
     pub snoozed_until: Option<i64>,
+    /// Où en est le colis dont parle ce message.
+    pub parcel: Option<parcel::Badge>,
 }
 
 #[derive(Debug, Clone)]
@@ -77,6 +80,10 @@ pub struct Counts {
 
 /// Une copie par message, même si Gmail l'expose sous plusieurs libellés.
 const DEDUP: &str = "m.account_id, COALESCE(m.gmail_msgid, -m.id)";
+
+/// Premier tri, large : `parcel::Notice::recognise` vérifie ensuite le domaine exact.
+static PARCEL_SENDERS: LazyLock<String> =
+    LazyLock::new(|| parcel::domains().map(|d| format!("m.from_addr LIKE '%{d}'")).collect::<Vec<_>>().join(" OR "));
 
 fn role(r: &str) -> String {
     format!("m.folder_id IN (SELECT id FROM folders WHERE role = '{r}')")
@@ -235,6 +242,7 @@ fn message_row(r: &Row) -> rusqlite::Result<MessageRow> {
         thread_count: r.get("thread_count")?,
         is_vip: r.get("is_vip")?,
         snoozed_until: r.get("snoozed_until")?,
+        parcel: None,
     })
 }
 
@@ -272,7 +280,51 @@ impl Store {
         );
         let mut st = self.db.prepare_cached(&sql)?;
         let rows = st.query_map(params_from_iter(args), message_row)?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut parcels = self.parcels(now())?;
+        for r in &mut rows {
+            r.parcel = parcels.remove(&r.id);
+        }
+        Ok(rows)
+    }
+
+    /// Mails de colis récents, avec l'état actuel du colis.
+    fn parcels(&self, now: i64) -> Result<HashMap<MessageId, parcel::Badge>> {
+        const MAX_AGE: i64 = 120 * 86_400;
+        let sql = format!(
+            "SELECT m.id, m.account_id, m.from_addr, m.subject, m.date, m.body_state = 'cached' FROM messages m
+             WHERE m.date > ?1 AND m.is_draft = 0 AND ({}) AND m.folder_id NOT IN (SELECT id FROM folders WHERE role = 'spam')",
+            *PARCEL_SENDERS
+        );
+        let mut known = self.parcels.borrow_mut();
+        let mut by_account: HashMap<AccountId, (Vec<MessageId>, Vec<parcel::Notice>)> = HashMap::new();
+        let mut st = self.db.prepare_cached(&sql)?;
+        let mut rows = st.query([now - MAX_AGE])?;
+        while let Some(r) = rows.next()? {
+            let (id, cached): (MessageId, bool) = (r.get(0)?, r.get(5)?);
+            if known.get(&id).is_none_or(|(read, _)| *read != cached) {
+                let mut notice = parcel::Notice::recognise(&r.get::<_, String>(2)?, &r.get::<_, String>(3)?, r.get(4)?);
+                if let Some(n) = &mut notice {
+                    n.read_body(&self.parcel_text(id)?);
+                }
+                known.insert(id, (cached, notice));
+            }
+            if let Some((_, Some(n))) = known.get(&id) {
+                let (ids, notices) = by_account.entry(r.get(1)?).or_default();
+                ids.push(id);
+                notices.push(n.clone());
+            }
+        }
+        Ok(by_account.into_values().flat_map(|(ids, notices)| ids.into_iter().zip(parcel::badges(&notices, now))).collect())
+    }
+
+    /// Les versions texte et HTML d'un même mail n'ont pas toujours les mêmes détails.
+    fn parcel_text(&self, id: MessageId) -> Result<String> {
+        let (text, html): (String, Option<String>) = self
+            .db
+            .prepare_cached("SELECT COALESCE(body_text, snippet), body_html FROM messages WHERE id = ?1")?
+            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(html.map_or(text.clone(), |h| format!("{text}\n{}", mime::html_text(&h))))
     }
 
     pub fn count(&self, account: Option<AccountId>, view: &View, unread_only: bool) -> Result<i64> {
@@ -403,15 +455,16 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Non-lus récents dont le corps mérite d'être préchargé.
+    /// Messages non lus, et mails de colis récents : leur corps donne la date de livraison.
     pub fn bodies_to_prefetch(&self, account: AccountId, limit: usize) -> Result<Vec<MessageId>> {
         self.db
-            .prepare_cached(
+            .prepare_cached(&format!(
                 "SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id
-                 WHERE m.account_id = ?1 AND f.role = 'inbox' AND m.is_read = 0 AND m.body_state = 'none' AND m.uid IS NOT NULL AND m.size < 5000000
+                 WHERE m.account_id = ?1 AND f.role = 'inbox' AND (m.is_read = 0 OR (m.date > ?3 AND ({}))) AND m.body_state = 'none' AND m.uid IS NOT NULL AND m.size < 5000000
                  ORDER BY m.date DESC LIMIT ?2",
-            )?
-            .query_map(params![account, limit as i64], |r| r.get(0))?
+                *PARCEL_SENDERS
+            ))?
+            .query_map(params![account, limit as i64, now() - 30 * 86_400], |r| r.get(0))?
             .map(|r| r.map_err(Into::into))
             .collect()
     }

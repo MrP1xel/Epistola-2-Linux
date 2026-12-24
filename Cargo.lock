@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-app"
-version = "2.0.0-alpha.5"
+version = "2.0.0-alpha.6"
 dependencies = [
  "chrono",
  "epistola-core",
@@ -536,13 +536,14 @@ dependencies = [
 
 [[package]]
 name = "epistola-core"
-version = "2.0.0-alpha.5"
+version = "2.0.0-alpha.6"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
  "chrono",
  "mail-parser",
  "pulldown-cmark",
+ "regex",
  "serde",
  "serde_json",
  "thiserror 2.0.24",
@@ -551,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-store"
-version = "2.0.0-alpha.5"
+version = "2.0.0-alpha.6"
 dependencies = [
  "chrono",
  "epistola-core",
@@ -563,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-sync"
-version = "2.0.0-alpha.5"
+version = "2.0.0-alpha.6"
 dependencies = [
  "async-imap",
  "chrono",
@@ -2061,6 +2062,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "regex"
+version = "1.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+dependencies = [
+ "aho-corasick",
+ "memchr",
+ "regex-automata",
+ "regex-syntax",
 ]
 
 [[package]]

@@ -1,4 +1,5 @@
 mod app;
+mod badge;
 mod compose;
 mod demo;
 mod dialogs;
@@ -57,6 +58,7 @@ fn main() {
     }
     let secrets = if demo { Secrets::Memory(Default::default()) } else { Secrets::Keyring };
 
+    gtk::glib::set_application_name("Epistola");
     gtk::gio::resources_register_include!("epistola.gresource").expect("ressources intégrées valides");
     let id = if demo { format!("{APP_ID}.Demo") } else { APP_ID.to_owned() };
     RelmApp::new(&id).with_args(Vec::new()).run::<app::App>(app::Init { store, paths, secrets, demo });
