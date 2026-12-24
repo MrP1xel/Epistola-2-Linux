@@ -1,0 +1,109 @@
+# Teste, construit et publie le paquet à chaque changement de code sur main.
+name: Release
+
+on:
+  push:
+    branches: [main]
+    # L'aide et le changelog sont affichés dans l'application : ils comptent comme du code.
+    paths:
+      - "crates/**"
+      - "data/**"
+      - "docs/aide.md"
+      - "docs/aide/**"
+      - "packaging/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "CHANGELOG.md"
+      - ".github/workflows/release.yml"
+  workflow_dispatch:
+
+# Une publication à la fois, pour que deux envois rapprochés ne prennent pas le même numéro.
+concurrency:
+  group: release
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Bibliothèques
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config dpkg-dev libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: |
+            cargo-${{ hashFiles('Cargo.lock') }}-
+            cargo-
+
+      - name: Tests
+        run: cargo test --workspace --locked
+
+      - name: Version et notes
+        id: version
+        run: |
+          version=$(packaging/next-version.sh "$RUNNER_TEMP/notes.md")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Paquet
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          packaging/deb.sh
+          mkdir dist
+          cp target/deb/*.deb "dist/epistola2_${VERSION}_amd64.deb"
+          cp "$RUNNER_TEMP/notes.md" dist/
+          sudo apt-get install -y --no-install-recommends "./dist/epistola2_${VERSION}_amd64.deb"
+          epistola2 --help
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: paquet
+          path: dist
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # Seul ce travail, qui n'exécute aucun code du projet, peut écrire dans le dépôt.
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: paquet
+
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          case $VERSION in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release create "v$VERSION" "epistola2_${VERSION}_amd64.deb" \
+            --target "$GITHUB_SHA" --title "Epistola $VERSION" --notes-file notes.md $kind

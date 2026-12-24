@@ -96,4 +96,6 @@ cargo test                                          # rapide, sans réseau
 cargo test -p epistola-sync -- --include-ignored    # demande dovecot-imapd et clamav-daemon
 ```
 
+À chaque changement de code envoyé sur `main`, une [action GitHub](.github/workflows/release.yml) teste, construit le paquet et publie une release. Son numéro vient de `Cargo.toml`. S'il est déjà publié, un chiffre s'ajoute, comme `2.0.0-alpha.14.2`.
+
 Licence GPL-3.0 ou ultérieure. Les icônes de comptes viennent de Material Design Icons (voir `data/icons/LICENCES.md`).
