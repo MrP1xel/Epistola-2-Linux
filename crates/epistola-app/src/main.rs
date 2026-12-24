@@ -3,6 +3,7 @@ mod compose;
 mod demo;
 mod dialogs;
 mod list;
+mod media;
 mod reader;
 mod sidebar;
 mod theme;

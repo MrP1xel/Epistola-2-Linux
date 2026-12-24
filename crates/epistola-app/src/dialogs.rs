@@ -345,6 +345,9 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, sender: &Send
     let mail = adw::PreferencesGroup::builder().title("Courrier").build();
     mail.add(&combo(store, sender, "Notifications", "notify", &[("primary", "Principale seulement"), ("all", "Tous les nouveaux mails"), ("none", "Aucune")], 0));
     mail.add(&combo(store, sender, "Délai pour annuler un envoi", "undo_send", &[("0", "Désactivé"), ("5", "5 secondes"), ("10", "10 secondes"), ("30", "30 secondes")], 1));
+    let players = combo(store, sender, "Vidéos YouTube et cartes", "players", &[("auto", "Affichées d'office"), ("ask", "Sur demande"), ("never", "Jamais")], 0);
+    players.set_subtitle("Les afficher contacte YouTube ou Google");
+    mail.add(&players);
     page.add(&mail);
     dialog.add(&page);
 
@@ -379,6 +382,19 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, sender: &Send
     dialog.add(&sorting);
 
     let sync = adw::PreferencesPage::builder().title("Synchronisation").icon_name("view-refresh-symbolic").build();
+    for a in store.borrow().accounts().unwrap_or_default() {
+        let group = adw::PreferencesGroup::builder().title(glib::markup_escape_text(&a.address)).description("Messages présents ici, sur le total du serveur.").build();
+        for f in store.borrow().folders(a.id).unwrap_or_default() {
+            let row = adw::ActionRow::builder().title(glib::markup_escape_text(&f.display_name)).build();
+            let state = match f.server_count {
+                Some(n) => format!("{} / {n}", f.total_count),
+                None => "pas encore relevé".into(),
+            };
+            row.add_suffix(&label(&state, &["meta"]));
+            group.add(&row);
+        }
+        sync.add(&group);
+    }
     let failed = adw::PreferencesGroup::builder().title("Actions refusées").description("Les déplacements et drapeaux refusés ont été annulés ici ; un envoi peut être relancé.").build();
     let list = store.borrow().failed_actions().unwrap_or_default();
     if list.is_empty() {

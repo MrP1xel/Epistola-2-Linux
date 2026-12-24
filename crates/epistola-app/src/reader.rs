@@ -4,6 +4,7 @@ use crate::app::{Act, Msg};
 use crate::widgets::*;
 use epistola_core::compose::{ReplyKind, format_addresses};
 use epistola_core::html::{RenderOptions, render};
+use epistola_core::media::{self, Media};
 use epistola_core::{FolderRole, ics, mime, text};
 use epistola_store::{MessageDetail, ThreadItem};
 use relm4::gtk::{self, gdk, gio, glib, prelude::*};
@@ -30,6 +31,9 @@ pub struct Reader {
     reply_bar: gtk::Box,
     head: gtk::Box,
     middle: gtk::Box,
+    media: gtk::Box,
+    /// Lecteurs affichés, gardés tels quels tant que le message ne change pas.
+    playing: Option<(i64, bool, Vec<Media>)>,
     tail: gtk::Box,
     web: Option<(webkit6::WebView, webkit6::NetworkSession)>,
     sender: Sender<Msg>,
@@ -48,6 +52,7 @@ impl Reader {
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(22).margin_start(40).margin_end(40).margin_bottom(26).build();
         let head = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let middle = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(20).build();
+        let media = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(14).margin_top(16).visible(false).build();
         let tail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(16).build();
         let reply_bar = gtk::Box::builder().css_classes(["ep-quickreply"]).spacing(8).valign(gtk::Align::End).vexpand(false).margin_top(18).build();
         let reply = gtk::Entry::builder().hexpand(true).build();
@@ -66,25 +71,50 @@ impl Reader {
         reply_bar.append(&send);
         // Tout défile ensemble ; seule la réponse rapide reste en place.
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        for w in [&head, &middle, &tail] {
+        for w in [&head, &middle, &media, &tail] {
             page.append(w);
         }
         content.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&page).build());
         content.append(&reply_bar);
         root.add_named(&content, Some("message"));
-        Self { root, content, many, reply, reply_bar, head, middle, tail, web: None, sender: sender.clone() }
+        Self { root, content, many, reply, reply_bar, head, middle, media, playing: None, tail, web: None, sender: sender.clone() }
     }
 
-    pub fn show_none(&self) {
+    /// Retire les lecteurs : le son s'arrête avec eux.
+    fn stop_media(&mut self) {
+        clear(&self.media);
+        self.media.set_visible(false);
+        self.playing = None;
+    }
+
+    fn show_media(&mut self, id: i64, found: Vec<Media>, load_now: bool) {
+        let wanted = Some((id, load_now, found));
+        if self.playing == wanted {
+            return;
+        }
+        self.stop_media();
+        if let Some((_, _, found)) = &wanted {
+            for m in found {
+                self.media.append(&crate::media::card(m, load_now, &self.sender));
+            }
+            self.media.set_visible(!found.is_empty());
+        }
+        self.playing = wanted;
+    }
+
+    pub fn show_none(&mut self) {
+        self.stop_media();
         self.root.set_visible_child_name("empty");
     }
 
-    pub fn show_many(&self, count: usize) {
+    pub fn show_many(&mut self, count: usize) {
+        self.stop_media();
         self.many.set_label(&format!("{count} messages sélectionnés"));
         self.root.set_visible_child_name("many");
     }
 
-    pub fn show(&mut self, m: &MessageDetail, thread: &[ThreadItem], o: Options, error: Option<&str>) {
+    /// `players` : charger les lecteurs tout de suite, sur demande, ou jamais.
+    pub fn show(&mut self, m: &MessageDetail, thread: &[ThreadItem], o: Options, players: Option<bool>, error: Option<&str>) {
         let now = epistola_store::now();
         for b in [&self.head, &self.middle, &self.tail] {
             clear(b);
@@ -209,6 +239,13 @@ impl Reader {
         } else {
             self.show_text(m.text.as_deref().unwrap_or_default());
         }
+
+        // Jamais de contact automatique depuis le Pourriel.
+        let found = match players {
+            Some(_) if !spam && m.body_state == "cached" => media::find(m.html.as_deref().or(m.text.as_deref()).unwrap_or_default(), 3),
+            _ => Vec::new(),
+        };
+        self.show_media(m.row.id, found, players == Some(true));
 
         // --- Pièces jointes et invitation
         let files: Vec<_> = m.attachments.iter().filter(|a| !a.is_inline && a.mime_type != "text/calendar").collect();

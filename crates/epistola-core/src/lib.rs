@@ -7,6 +7,7 @@ pub mod classify;
 pub mod compose;
 pub mod html;
 pub mod ics;
+pub mod media;
 pub mod mime;
 pub mod model;
 pub mod query;

@@ -14,3 +14,4 @@ mail-parser.workspace = true
 ammonia = "4"
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 base64 = "0.22"
+url = "2"

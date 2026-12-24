@@ -550,6 +550,7 @@ impl App {
             Msg::SettingsChanged => {
                 theme::apply(&self.setting("theme", "system"));
                 self.apply_density(w);
+                self.show_open(w)?;
             }
             Msg::Toast(t) => self.toast(w, &t),
         }
@@ -590,6 +591,7 @@ impl App {
             Ok(c) => self.counts = c,
             Err(e) => tracing::error!("{e}"),
         }
+        w.list.set_unread(&self.counts.categories);
         w.sidebar.update(&self.accounts, self.account, &self.view, !self.search.is_empty(), &self.counts);
         w.sidebar.set_status(&self.accounts, &self.states, self.last_sync);
         self.set_status(w, None);
@@ -678,7 +680,11 @@ impl App {
         }
         if let Some(m) = self.detail()? {
             let thread = self.store.borrow().thread(&m)?;
-            w.reader.show(&m, &thread, self.options, self.body_error.as_deref());
+            let players = match self.setting("players", "auto").as_str() {
+                "never" => None,
+                mode => Some(mode == "auto"),
+            };
+            w.reader.show(&m, &thread, self.options, players, self.body_error.as_deref());
         }
         Ok(())
     }

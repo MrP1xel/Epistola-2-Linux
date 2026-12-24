@@ -99,6 +99,8 @@ pub struct Folder {
     pub highest_modseq: Option<u64>,
     pub unread_count: i64,
     pub total_count: i64,
+    /// Nombre de messages sur le serveur à la dernière relève.
+    pub server_count: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -131,6 +133,9 @@ pub enum View {
     Flagged,
     Sent,
     Drafts,
+    Archive,
+    /// Tout sauf la Corbeille, le Pourriel et les brouillons.
+    All,
     Trash,
     Spam,
     Reminders,
@@ -153,6 +158,8 @@ impl View {
             View::Flagged => "Signalés",
             View::Sent => "Envoyés",
             View::Drafts => "Brouillons",
+            View::Archive => "Archives",
+            View::All => "Tous les messages",
             View::Trash => "Corbeille",
             View::Spam => "Pourriel",
             View::Reminders => "Rappels",

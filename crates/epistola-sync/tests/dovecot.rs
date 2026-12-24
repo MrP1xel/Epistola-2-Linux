@@ -408,6 +408,54 @@ fn many_messages_and_renumbered_folder() {
     assert_eq!(c.store.folder_by_role(a, FolderRole::Inbox).unwrap().unwrap().uidvalidity, inbox.uidvalidity);
 }
 
+/// Relaie vers `server` en rendant illisible toute réponse sur l'UID `poison`.
+fn poisoned_proxy(server: u16, poison: u32) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            let (Ok(client), Ok(server)) = (client, TcpStream::connect(("127.0.0.1", server))) else { return };
+            let (mut from, mut to) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut from, &mut to);
+                let _ = to.shutdown(std::net::Shutdown::Both);
+            });
+            std::thread::spawn(move || {
+                let (mut r, mut w) = (BufReader::new(server), client);
+                let mut line = Vec::new();
+                while r.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
+                    let bad = String::from_utf8_lossy(&line).contains(&format!("FETCH (UID {poison} "));
+                    if w.write_all(if bad { b"* 1 FETCH (@@@ illisible\r\n" } else { &line }).is_err() {
+                        return;
+                    }
+                    line.clear();
+                }
+                let _ = w.shutdown(std::net::Shutdown::Both);
+            });
+        }
+    });
+    port
+}
+
+#[test]
+#[ignore = "nécessite dovecot-imapd"]
+fn one_unreadable_message_does_not_hide_the_others() {
+    let server = Dovecot::start(None);
+    let mut other = server.other_client();
+    for n in 1..=300 {
+        other.append("INBOX", &mail(n, &format!("Message {n}"), "", "corps"));
+    }
+    other.run("CREATE Projets");
+    other.append("Projets", &mail(900, "Plus loin", "", "corps"));
+    let c = Client::new(poisoned_proxy(server.port, 40), 1, "secret");
+    c.wait_state(connected);
+    assert_eq!(c.list(View::Inbox).len(), 299);
+    assert!(c.find(View::Inbox, "Message 1").is_some(), "les plus anciens aussi");
+    assert!(c.find(View::All, "Plus loin").is_some(), "et les dossiers suivants");
+    let inbox = c.store.folder_by_role(c.account, FolderRole::Inbox).unwrap().unwrap();
+    assert_eq!((inbox.total_count, inbox.server_count), (299, Some(300)));
+}
+
 #[test]
 fn unencrypted_remote_servers_are_refused() {
     let mut s = Store::open_in_memory().unwrap();

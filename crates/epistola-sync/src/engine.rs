@@ -8,7 +8,7 @@ use crate::smtp::{self, Outcome};
 use crate::{Error, Result};
 use epistola_core::*;
 use epistola_store::{BodyUpdate, PendingAction, PendingKind, Store, now};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -147,6 +147,11 @@ async fn supervise(mut store: Store, cache: PathBuf, secrets: Secrets, emit: Emi
                         emit: emit.clone(),
                         safe_fetch: false,
                         inbox_dirty: false,
+                        reading: None,
+                        strikes: 0,
+                        batch: BATCH,
+                        skipped: HashSet::new(),
+                        no_flags: HashSet::new(),
                     };
                     let handle = tokio::spawn(worker.run(task_rx, tx.clone()));
                     running.insert(account.id, Running { account, tx, handle });
@@ -172,6 +177,23 @@ struct Worker {
     /// Le serveur écrit des BODYSTRUCTURE illisibles : on s'en passe.
     safe_fetch: bool,
     inbox_dirty: bool,
+    /// Lecture en cours, pour savoir quoi éviter si elle coupe la session.
+    reading: Option<Reading>,
+    /// Coupures réseau successives pendant une lecture.
+    strikes: u32,
+    batch: usize,
+    /// Messages dont le serveur ne sait pas donner les en-têtes.
+    skipped: HashSet<(FolderId, u32)>,
+    /// Dossiers dont la relecture des drapeaux échoue.
+    no_flags: HashSet<FolderId>,
+}
+
+/// Un seul message illisible ne doit jamais bloquer ceux qui le suivent.
+#[derive(Clone)]
+enum Reading {
+    Headers(FolderId, Vec<u32>),
+    Flags(FolderId),
+    Body(MessageId),
 }
 
 /// Arrête la tâche d'écoute avec la session qui l'a lancée.
@@ -184,6 +206,8 @@ impl Drop for Watcher {
 
 const FULL_SYNC_EVERY: Duration = Duration::from_secs(5 * 60);
 const BATCH: usize = 200;
+/// Messages récents dont l'extrait est lu avec les en-têtes.
+const PREVIEWS: usize = 1000;
 
 impl Worker {
     fn state(&self, s: AccountState) {
@@ -201,6 +225,9 @@ impl Worker {
                 Err(e) => e,
             };
             tracing::warn!(account = self.account.id, "session interrompue : {error}");
+            if self.work_around(&error) {
+                continue;
+            }
             // Une session qui a tenu repart de zéro.
             failures = if started.elapsed() > Duration::from_secs(60) { 1 } else { failures + 1 };
             let wait = match &error {
@@ -233,6 +260,53 @@ impl Worker {
                 }
             }
         }
+    }
+
+    /// Contourne la lecture qui vient de couper la session. `true` : réessayer tout de suite.
+    fn work_around(&mut self, error: &Error) -> bool {
+        let Some(reading) = self.reading.take() else { return false };
+        match error {
+            Error::Protocol(_) => {}
+            // Une coupure isolée vient du réseau ; répétée au même endroit, du message.
+            Error::Network(_) => {
+                self.strikes += 1;
+                if self.strikes < 3 {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        self.strikes = 0;
+        match reading {
+            Reading::Headers(..) if !self.safe_fetch => self.safe_fetch = true,
+            Reading::Headers(folder, uids) => self.shrink(folder, &uids),
+            Reading::Flags(folder) => {
+                self.no_flags.insert(folder);
+            }
+            Reading::Body(id) => {
+                if self.store.set_body_state(id, "error").is_err() {
+                    return false;
+                }
+                (self.emit)(SyncEvent::BodyFailed(id, "Le serveur n'arrive pas à envoyer ce message".into()));
+            }
+        }
+        true
+    }
+
+    /// Réduit le lot jusqu'à isoler le message fautif, puis passe outre.
+    fn shrink(&mut self, folder: FolderId, uids: &[u32]) {
+        match uids {
+            [uid] => {
+                tracing::warn!("message {uid} du dossier {folder} illisible, ignoré");
+                self.skipped.insert((folder, *uid));
+            }
+            _ => self.batch = (uids.len() / 6).max(1),
+        }
+    }
+
+    fn read_done(&mut self) {
+        self.reading = None;
+        self.strikes = 0;
     }
 
     async fn password(&mut self) -> Result<String> {
@@ -344,6 +418,7 @@ impl Worker {
             self.store.reset_folder(folder.id)?;
             folder = self.store.folder(folder.id)?;
         }
+        self.store.set_server_count(folder.id, mailbox.exists)?;
         let labels = self.store.label_names(Some(self.account.id))?;
         let known = self.store.known_uids(folder.id)?;
 
@@ -356,24 +431,46 @@ impl Worker {
             if self.store.remove_missing(folder.id, &present)? {
                 (self.emit)(SyncEvent::Changed);
             }
-            let missing: Vec<u32> = present.iter().rev().filter(|u| known.binary_search(u).is_err()).copied().collect();
-            for (i, batch) in missing.chunks(BATCH).enumerate() {
-                if i > 0 {
+            let missing: Vec<u32> =
+                present.iter().rev().filter(|u| known.binary_search(u).is_err() && !self.skipped.contains(&(folder.id, **u))).copied().collect();
+            let mut next = 0;
+            while next < missing.len() {
+                if next > 0 {
                     self.interleave(c, rx, password).await?;
                     c.ensure_selected(path).await?;
                 }
-                let messages = c.headers(folder.id, batch, i == 0, self.safe_fetch, &labels).await?;
-                arrived.extend(self.store.ingest(self.account.id, folder.id, &messages)?);
-                (self.emit)(SyncEvent::Changed);
+                let batch = &missing[next..missing.len().min(next + self.batch)];
+                self.reading = Some(Reading::Headers(folder.id, batch.to_vec()));
+                match c.headers(folder.id, batch, next < PREVIEWS, self.safe_fetch, &labels).await {
+                    Ok(messages) => {
+                        self.read_done();
+                        arrived.extend(self.store.ingest(self.account.id, folder.id, &messages)?);
+                        next += batch.len();
+                        self.batch = (self.batch * 4).min(BATCH);
+                        (self.emit)(SyncEvent::Changed);
+                    }
+                    // La session reste bonne : même recherche du fautif, sans se reconnecter.
+                    Err(Error::Refused(e)) => {
+                        tracing::warn!("lecture refusée dans le dossier {} : {e}", folder.id);
+                        self.read_done();
+                        self.shrink(folder.id, batch);
+                        if batch.len() == 1 {
+                            next += 1;
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
             }
         }
 
-        if !known.is_empty() && !first {
+        if !known.is_empty() && !first && !self.no_flags.contains(&folder.id) {
+            self.reading = Some(Reading::Flags(folder.id));
             let updates = match (c.condstore, folder.highest_modseq, mailbox.highest_modseq) {
                 (true, Some(old), Some(new)) if old == new => Vec::new(),
                 (true, Some(old), Some(_)) => c.flags("1:*", Some(old), &labels).await?,
                 _ => c.flags(&uid_set(&known[known.len().saturating_sub(500)..]), None, &labels).await?,
             };
+            self.read_done();
             if self.store.update_flags(folder.id, &updates)? {
                 (self.emit)(SyncEvent::Changed);
             }
@@ -404,10 +501,23 @@ impl Worker {
             return Ok(());
         }
         let (_, _, uid, header_id) = self.store.location(id)?;
-        let raw = match c.locate(&m.folder.imap_path, uid, header_id.as_deref()).await? {
-            Some(uid) => c.body(uid).await?,
-            None => None,
+        self.reading = Some(Reading::Body(id));
+        let answer = match c.locate(&m.folder.imap_path, uid, header_id.as_deref()).await {
+            Ok(Some(uid)) => c.body(uid).await,
+            Ok(None) => Ok(None),
+            Err(e) => Err(e),
         };
+        let raw = match answer {
+            Ok(raw) => raw,
+            Err(Error::Refused(e)) => {
+                self.read_done();
+                self.store.set_body_state(id, "error")?;
+                (self.emit)(SyncEvent::BodyFailed(id, format!("Le serveur refuse ce message : {e}")));
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        };
+        self.read_done();
         let Some(raw) = raw else {
             self.store.set_body_state(id, "error")?;
             (self.emit)(SyncEvent::BodyFailed(id, "Ce message n'est plus sur le serveur".into()));

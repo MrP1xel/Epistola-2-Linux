@@ -69,6 +69,8 @@ pub struct ThreadItem {
 pub struct Counts {
     pub inbox_by_account: HashMap<AccountId, i64>,
     pub views: HashMap<View, i64>,
+    /// Non lus de la réception, par onglet.
+    pub categories: HashMap<Category, i64>,
     /// Nom, couleur, nombre de messages.
     pub labels: Vec<(String, String, i64)>,
 }
@@ -103,6 +105,8 @@ fn view_sql(view: &View, args: &mut Vec<Value>) -> String {
         View::Flagged => format!("m.is_flagged = 1 AND {visible}"),
         View::Sent => role("sent"),
         View::Drafts => role("drafts"),
+        View::Archive => role("archive"),
+        View::All => format!("{visible} AND m.is_draft = 0"),
         View::Trash => role("trash"),
         View::Spam => role("spam"),
         View::Reminders => format!("m.snoozed_until > {}", now()),
@@ -249,7 +253,8 @@ impl Store {
             None => {
                 conditions.push(view_sql(&q.view, &mut args));
                 if let Some(c) = q.category {
-                    conditions.push(format!("m.category = '{}'", c.as_str()));
+                    // Un message pas encore classé doit rester visible quelque part.
+                    conditions.push(format!("COALESCE(m.category, 'primary') = '{}'", c.as_str()));
                 }
             }
         }
@@ -287,9 +292,20 @@ impl Store {
             let n = self.count(account, &view, true)?;
             out.views.insert(view, n);
         }
-        for view in [View::Flagged, View::Drafts, View::Today, View::Reminders] {
+        for view in [View::Flagged, View::Drafts, View::Archive, View::Today, View::Reminders] {
             let n = self.count(account, &view, false)?;
             out.views.insert(view, n);
+        }
+        let inbox = view_sql(&View::Inbox, &mut Vec::new());
+        let sql = format!(
+            "SELECT COALESCE(m.category, 'primary'), COUNT(DISTINCT COALESCE(m.gmail_msgid, -m.id)) FROM messages m
+             WHERE {inbox} AND m.is_read = 0 AND (?1 IS NULL OR m.account_id = ?1) GROUP BY 1"
+        );
+        for r in self.db.prepare(&sql)?.query_map([account], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))? {
+            let (name, n) = r?;
+            if let Some(c) = Category::parse(&name) {
+                out.categories.insert(c, n);
+            }
         }
         let mut st = self.db.prepare_cached(
             "SELECT name, MIN(color) FROM labels WHERE ?1 IS NULL OR account_id = ?1 GROUP BY name ORDER BY MIN(sort_order), name",
@@ -313,7 +329,7 @@ impl Store {
                     row: message_row(r)?,
                     folder: Folder {
                         id: 0, account_id: 0, imap_path: String::new(), display_name: String::new(), role: None,
-                        uidvalidity: None, uidnext: None, highest_modseq: None, unread_count: 0, total_count: 0,
+                        uidvalidity: None, uidnext: None, highest_modseq: None, unread_count: 0, total_count: 0, server_count: None,
                     },
                     message_id: r.get("message_id")?,
                     references: Vec::new(),

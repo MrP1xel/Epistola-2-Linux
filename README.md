@@ -26,7 +26,7 @@ install -Dm644 data/io.github.mrp1xel.Epistola2.desktop -t ~/.local/share/applic
 install -Dm644 data/icons/scalable/apps/io.github.mrp1xel.Epistola2.svg -t ~/.local/share/icons/hicolor/scalable/apps
 ```
 
-`epistola --demo` ouvre l'application avec de faux messages, sans réseau et sans toucher à tes données.
+`epistola --demo` ouvre l'application avec de faux messages, sans toucher à tes données.
 
 Pour Ubuntu 24.04 et ses dérivées, `packaging/deb.sh` fabrique un paquet `.deb` dans `target/deb`.
 Il installe la commande `epistola2`, à côté de l'ancienne version si elle est présente.
@@ -46,6 +46,7 @@ Le courrier est dans `~/.local/share/epistola2` et `~/.cache/epistola2`.
 - Archiver, supprimer, déplacer, étiqueter, signaler et rappeler plus tard, avec annulation. Les actions faites hors ligne partent à la reconnexion.
 - Recherche dans les messages téléchargés : `from:claire has:attachment before:2026-12-01 -promo`
 - Rédaction en Markdown léger, brouillons enregistrés tout seuls, annulation d'envoi pendant 5 secondes
+- Vidéos YouTube et cartes Google Maps affichées sous le message. `gstreamer1.0-libav` est nécessaire pour les vidéos. Les réglages permettent de ne les charger que sur demande.
 - Images distantes bloquées par défaut, HTML nettoyé, scripts coupés
 - Raccourcis clavier : `Ctrl+?` donne la liste
 

@@ -28,7 +28,7 @@ pub enum Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_initial.sql")];
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_initial.sql"), include_str!("../migrations/0002_server_count.sql")];
 
 pub struct Store {
     pub(crate) db: Connection,
@@ -218,6 +218,11 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_server_count(&self, id: FolderId, count: u32) -> Result<()> {
+        self.db.execute("UPDATE folders SET server_count = ?2 WHERE id = ?1", params![id, count])?;
+        Ok(())
+    }
+
     /// `UIDVALIDITY` a changé : les UID connus ne veulent plus rien dire.
     pub fn reset_folder(&mut self, id: FolderId) -> Result<()> {
         let tx = self.db.transaction()?;
@@ -388,5 +393,6 @@ fn folder(r: &Row) -> rusqlite::Result<Folder> {
         highest_modseq: r.get::<_, Option<i64>>("highest_modseq")?.map(|m| m as u64),
         unread_count: r.get("unread_count")?,
         total_count: r.get("total_count")?,
+        server_count: r.get("server_count")?,
     })
 }

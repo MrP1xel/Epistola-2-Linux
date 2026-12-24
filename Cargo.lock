@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-app"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "chrono",
  "epistola-core",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-core"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
@@ -546,11 +546,12 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.24",
+ "url",
 ]
 
 [[package]]
 name = "epistola-store"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "chrono",
  "epistola-core",
@@ -562,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-sync"
-version = "2.0.0-alpha.1"
+version = "2.0.0-alpha.2"
 dependencies = [
  "async-imap",
  "chrono",

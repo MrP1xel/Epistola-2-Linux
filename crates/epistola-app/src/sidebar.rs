@@ -29,6 +29,8 @@ fn icon(view: &View) -> &'static str {
         View::Flagged => "epistola-flag-symbolic",
         View::Sent => "mail-send-symbolic",
         View::Drafts => "document-edit-symbolic",
+        View::Archive => "epistola-archive-symbolic",
+        View::All => "view-list-symbolic",
         View::Trash => "user-trash-symbolic",
         View::Spam => "dialog-warning-symbolic",
         View::Reminders => "alarm-symbolic",
@@ -92,11 +94,12 @@ impl Sidebar {
 
         let mut shape: Vec<(View, String)> = [View::Inbox, View::Vip, View::Flagged, View::Sent, View::Drafts, View::Trash].map(|v| (v, String::new())).into();
         // Présents seulement quand ils servent, pour garder la colonne des maquettes.
-        for v in [View::Spam, View::Reminders] {
+        for v in [View::Archive, View::Spam, View::Reminders] {
             if *view == v || counts.views.get(&v).is_some_and(|n| *n > 0) {
                 shape.push((v, String::new()));
             }
         }
+        shape.push((View::All, String::new()));
         shape.extend([View::Today, View::Unread, View::Parcels, View::Invoices, View::ToKeep].map(|v| (v, String::new())));
         shape.extend(counts.labels.iter().map(|(name, color, _)| (View::Label(name.clone()), color.clone())));
         if shape != self.shape {
@@ -105,6 +108,8 @@ impl Sidebar {
         for (v, button, count) in &self.rows {
             let n = match v {
                 View::Label(name) => counts.labels.iter().find(|l| l.0 == *name).map_or(0, |l| l.2),
+                // Un total d'archives n'appelle aucune action.
+                View::Archive => 0,
                 v => counts.views.get(v).copied().unwrap_or(0),
             };
             count.set_label(&if n > 0 { n.to_string() } else { String::new() });

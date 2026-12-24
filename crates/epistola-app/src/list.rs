@@ -7,6 +7,7 @@ use epistola_store::MessageRow;
 use relm4::Sender;
 use relm4::gtk::{self, gio, glib, prelude::*};
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 /// Ce qu'affiche une ligne ; deux lignes égales n'ont pas à être redessinées.
@@ -133,6 +134,15 @@ impl MessageList {
         self.tabs.set_visible(category.is_some());
         for (c, b) in &self.tab_buttons {
             b.set_active(Some(*c) == category);
+        }
+    }
+
+    /// Un point signale les onglets où des messages attendent.
+    pub fn set_unread(&self, unread: &HashMap<Category, i64>) {
+        for (c, b) in &self.tab_buttons {
+            let n = unread.get(c).copied().unwrap_or(0);
+            b.set_label(&if n > 0 { format!("{} •", c.label()) } else { c.label().to_owned() });
+            b.set_tooltip_text((n > 0).then(|| format!("{n} non lu{}", if n > 1 { "s" } else { "" })).as_deref());
         }
     }
 
