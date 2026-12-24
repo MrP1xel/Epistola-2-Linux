@@ -74,6 +74,11 @@ pub fn parse_headers(raw: &[u8]) -> Headers {
     MessageParser::default().parse_headers(raw).map(|m| headers_of(&m)).unwrap_or_default()
 }
 
+/// Destinataires cachés, présents seulement dans un brouillon.
+pub fn bcc(raw: &[u8]) -> Vec<Address> {
+    MessageParser::default().parse_headers(raw).map(|m| addresses(m.bcc())).unwrap_or_default()
+}
+
 fn body(m: &Message, html: bool) -> Option<String> {
     let parts: Vec<String> = if html { m.html_bodies().collect::<Vec<_>>() } else { m.text_bodies().collect() }
         .into_iter()

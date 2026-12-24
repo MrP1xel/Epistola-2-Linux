@@ -248,6 +248,39 @@ impl Store {
         )?)
     }
 
+    /// Dossier serveur qui porte une étiquette, quand elle en a un.
+    pub fn label_folder(&self, account: AccountId, name: &str) -> Result<Option<Folder>> {
+        Ok(self
+            .db
+            .query_row("SELECT f.* FROM labels l JOIN folders f ON f.id = l.folder_id WHERE l.account_id = ?1 AND l.name = ?2", params![account, name], folder)
+            .optional()?)
+    }
+
+    /// Remplace la copie locale d'un brouillon.
+    pub fn remove_local_draft(&mut self, account: AccountId, header_id: &str) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let Some(folder) = tx
+            .query_row("SELECT id FROM folders WHERE account_id = ?1 AND role = 'drafts' ORDER BY id LIMIT 1", [account], |r| r.get::<_, FolderId>(0))
+            .optional()?
+        else {
+            return Ok(());
+        };
+        tx.execute("DELETE FROM messages WHERE folder_id = ?1 AND message_id = ?2", params![folder, header_id])?;
+        // Une version plus ancienne qui n'est pas encore partie ne sert plus à rien.
+        tx.execute(
+            "DELETE FROM pending_actions WHERE account_id = ?1 AND kind = 'save_draft' AND state = 'pending' AND json_extract(payload, '$.header_id') = ?2",
+            params![account, header_id],
+        )?;
+        recount(&tx, folder)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Dossier d'un rôle, créé au besoin.
+    pub fn role_folder(&self, account: AccountId, role: FolderRole) -> Result<FolderId> {
+        Self::ensure_role(&self.db, account, role)
+    }
+
     pub fn label_names(&self, account: Option<AccountId>) -> Result<Vec<String>> {
         self.db
             .prepare_cached("SELECT name FROM labels WHERE ?1 IS NULL OR account_id = ?1 GROUP BY name ORDER BY MIN(sort_order), name")?

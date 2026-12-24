@@ -209,7 +209,7 @@ fn server_flags_do_not_override_a_waiting_action() {
     let (mut s, a, inbox) = setup();
     let id = s.ingest(a, inbox, &[msg(inbox, 1, "claire@x.test", "Bonjour")]).unwrap()[0];
     s.apply(&[id], &Action::SetRead(true)).unwrap();
-    let server = [FlagUpdate { uid: 1, is_read: false, is_flagged: false, is_answered: false }];
+    let server = [FlagUpdate { uid: 1, is_read: false, is_flagged: false, is_answered: false, labels: vec![] }];
     assert!(!s.update_flags(inbox, &server).unwrap());
     let p = s.next_pending(a).unwrap().unwrap();
     s.pending_done(&p).unwrap();

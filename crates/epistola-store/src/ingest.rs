@@ -27,12 +27,14 @@ pub struct NewMessage {
     pub labels: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FlagUpdate {
     pub uid: u32,
     pub is_read: bool,
     pub is_flagged: bool,
     pub is_answered: bool,
+    /// Étiquettes posées sur le message (libellés Gmail ou mots-clés).
+    pub labels: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -71,6 +73,7 @@ impl Store {
                        AND NOT EXISTS (SELECT 1 FROM pending_actions p WHERE p.message_id = messages.id AND p.state IN ('pending','applying'))",
                 )?
                 .execute(params![folder, u.uid, u.is_read, u.is_flagged, u.is_answered])?;
+            changed += sync_labels(&tx, folder, u)?;
         }
         if changed > 0 {
             recount(&tx, folder)?;
@@ -187,6 +190,31 @@ impl Store {
         tx.commit()?;
         Ok(changed)
     }
+}
+
+fn sync_labels(tx: &Connection, folder: FolderId, u: &FlagUpdate) -> Result<usize> {
+    let id: Option<MessageId> = tx
+        .prepare_cached(
+            "SELECT id FROM messages WHERE folder_id = ?1 AND uid = ?2
+               AND NOT EXISTS (SELECT 1 FROM pending_actions p WHERE p.message_id = messages.id AND p.state IN ('pending','applying'))",
+        )?
+        .query_row(params![folder, u.uid], |r| r.get(0))
+        .optional()?;
+    let Some(id) = id else { return Ok(0) };
+    let wanted = serde_json::to_string(&u.labels)?;
+    let removed = tx
+        .prepare_cached("DELETE FROM message_labels WHERE message_id = ?1 AND label_id NOT IN (SELECT id FROM labels WHERE name IN (SELECT value FROM json_each(?2)))")?
+        .execute(params![id, wanted])?;
+    let added = tx
+        .prepare_cached(
+            "INSERT OR IGNORE INTO message_labels (message_id, label_id)
+             SELECT m.id, l.id FROM messages m JOIN labels l ON l.account_id = m.account_id WHERE m.id = ?1 AND l.name IN (SELECT value FROM json_each(?2))",
+        )?
+        .execute(params![id, wanted])?;
+    if added + removed > 0 {
+        reclassify(tx, id)?;
+    }
+    Ok(added + removed)
 }
 
 fn ingest_one(tx: &Connection, account: AccountId, folder: FolderId, role: Option<&str>, m: &NewMessage) -> Result<Option<MessageId>> {

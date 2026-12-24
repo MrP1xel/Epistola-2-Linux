@@ -358,6 +358,15 @@ impl Store {
         Ok(())
     }
 
+    /// Refus temporaire d'un envoi : nouvel essai plus tard, sans bloquer la file.
+    pub fn postpone_send(&self, id: i64, until: i64, error: &str) -> Result<()> {
+        self.db.execute(
+            "UPDATE pending_actions SET state = 'pending', last_error = ?3, payload = json_set(payload, '$.not_before', ?2) WHERE id = ?1",
+            params![id, until, error],
+        )?;
+        Ok(())
+    }
+
     /// Refus définitif : l'action est gardée en échec et l'état local revient en arrière.
     pub fn pending_failed(&mut self, action: &PendingAction, error: &str) -> Result<()> {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -367,11 +376,35 @@ impl Store {
             match &action.kind {
                 PendingKind::Move { at, to } if c.at.folder == *to => relocate(&tx, id, *to, at.folder, at.uid)?,
                 PendingKind::SetFlag { flag, on, .. } => {
-                    set_column(&tx, id, if flag == "\\Seen" { "is_read" } else { "is_flagged" }, !on)?;
+                    let column = match flag.as_str() {
+                        "\\Seen" => "is_read",
+                        "\\Answered" => "is_answered",
+                        _ => "is_flagged",
+                    };
+                    set_column(&tx, id, column, !on)?;
                 }
                 PendingKind::Label { name, add, .. } => set_label(&tx, c.account, id, name, !add)?,
                 _ => {}
             }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// La réponse est partie : marque le message d'origine, ici et sur le serveur.
+    pub fn mark_answered(&mut self, account: AccountId, header_id: &str) -> Result<()> {
+        let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let id: Option<MessageId> = tx
+            .query_row(
+                "SELECT m.id FROM messages m JOIN folders f ON f.id = m.folder_id WHERE m.account_id = ?1 AND m.message_id = ?2 AND m.is_answered = 0
+                 ORDER BY f.role = 'inbox' DESC LIMIT 1",
+                params![account, header_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some((id, c)) = id.map(|id| current(&tx, id).map(|c| (id, c))).transpose()?.and_then(|(id, c)| Some((id, c?))) {
+            set_column(&tx, id, "is_answered", true)?;
+            enqueue(&tx, account, Some(id), &PendingKind::SetFlag { at: c.at, flag: "\\Answered".into(), on: true })?;
         }
         tx.commit()?;
         Ok(())
