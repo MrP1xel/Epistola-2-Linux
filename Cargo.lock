@@ -549,6 +549,7 @@ dependencies = [
  "base64 0.22.1",
  "chrono",
  "epistola-core",
+ "epistola-demo",
  "epistola-store",
  "epistola-sync",
  "glib-build-tools",
@@ -578,6 +579,17 @@ dependencies = [
  "sha2",
  "thiserror 2.0.24",
  "url",
+]
+
+[[package]]
+name = "epistola-demo"
+version = "2.0.0-alpha.14"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "epistola-core",
+ "epistola-store",
+ "epistola-sync",
 ]
 
 [[package]]

@@ -1,0 +1,14 @@
+[package]
+name = "epistola-demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+epistola-core.workspace = true
+epistola-store.workspace = true
+# Sans le trousseau du bureau : l'application Android s'en sert aussi.
+epistola-sync = { path = "../epistola-sync", default-features = false }
+chrono.workspace = true
+base64 = "0.22"

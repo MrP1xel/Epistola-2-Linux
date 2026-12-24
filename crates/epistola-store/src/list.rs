@@ -537,6 +537,11 @@ impl Store {
             .collect()
     }
 
+    /// Date du prochain rappel, pour réveiller l'application à temps.
+    pub fn next_reminder(&self) -> Result<Option<i64>> {
+        Ok(self.db.query_row("SELECT MIN(snoozed_until) FROM messages", [], |r| r.get(0))?)
+    }
+
     /// Rappels arrivés à échéance : ils reviennent en réception, non lus.
     pub fn wake_reminders(&mut self) -> Result<Vec<MessageId>> {
         let ids: Vec<MessageId> = self

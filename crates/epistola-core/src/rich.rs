@@ -10,6 +10,9 @@ use std::collections::HashMap;
 
 const QUOTE: &str = "<blockquote style=\"margin:0 0 0 .6ex;border-left:2px solid #c9b48a;padding-left:1.2ex\">";
 
+/// Script de la zone de rédaction. Il annonce ses changements à `webkit.messageHandlers.editor`.
+pub const EDITOR_JS: &str = include_str!("../../../data/editor.js");
+
 /// Classe qui dit quelle signature enregistrée se trouve là.
 pub fn signature_class(id: i64) -> String {
     format!("ep-signature ep-sig-{id}")

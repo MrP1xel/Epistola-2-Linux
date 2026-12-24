@@ -3,7 +3,6 @@ mod app;
 mod avatar;
 mod badge;
 mod compose;
-mod demo;
 mod dialogs;
 mod editor;
 mod files;
@@ -67,7 +66,7 @@ fn main() {
         }
     };
     if demo {
-        demo::fill(&mut store, &paths.data).expect("données de démonstration valides");
+        epistola_demo::fill(&mut store, &paths.data).expect("données de démonstration valides");
     }
     let secrets = if demo { Secrets::Memory(Default::default()) } else { Secrets::Keyring };
 

@@ -264,7 +264,7 @@ impl Editor {
         e.view.connect_load_changed(move |v, event| {
             if event == webkit6::LoadEvent::Finished
                 && let Some(e) = w.upgrade() {
-                    v.evaluate_javascript(include_str!("../../../data/editor.js"), WORLD, None, gio::Cancellable::NONE, |r| {
+                    v.evaluate_javascript(epistola_core::rich::EDITOR_JS, WORLD, None, gio::Cancellable::NONE, |r| {
                         if let Err(e) = r {
                             tracing::error!("éditeur : {e}");
                         }

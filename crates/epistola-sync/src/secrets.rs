@@ -1,6 +1,9 @@
-//! Mots de passe : uniquement dans le trousseau du bureau (Secret Service) ou ses Comptes en ligne.
+//! Mots de passe : uniquement dans le trousseau du bureau (Secret Service) ou ses Comptes en ligne,
+//! ou dans le coffre fourni par l'application.
 
-use crate::{Error, Result, goa};
+#[cfg(feature = "desktop")]
+use crate::goa;
+use crate::{Error, Result};
 use epistola_core::{Account, AuthKind};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -33,20 +36,30 @@ impl Access {
     }
 }
 
+/// Coffre propre à une plateforme, comme le Keystore d'Android.
+pub trait Vault: Send + Sync {
+    fn get(&self, key: &str) -> std::result::Result<Option<String>, String>;
+    fn set(&self, key: &str, secret: &str) -> std::result::Result<(), String>;
+    fn delete(&self, key: &str) -> std::result::Result<(), String>;
+}
+
 #[derive(Clone)]
 pub enum Secrets {
+    #[cfg(feature = "desktop")]
     Keyring,
+    Vault(Arc<dyn Vault>),
     /// Pour les tests et la démonstration : rien n'est écrit.
     Memory(Arc<Mutex<HashMap<String, String>>>),
 }
 
-fn unavailable(e: oo7::Error) -> Error {
+fn unavailable(e: impl std::fmt::Display) -> Error {
     Error::Auth(format!("Trousseau indisponible : {e}"))
 }
 
 impl Secrets {
     /// À appeler à chaque connexion, sans garder le résultat.
     pub async fn access(&self, account: &Account) -> Result<Access> {
+        #[cfg(feature = "desktop")]
         if let Some(id) = goa::id_of(&account.secret_ref) {
             return goa::access(id).await;
         }
@@ -63,6 +76,8 @@ impl Secrets {
     pub async fn get(&self, key: &str) -> Result<Option<String>> {
         match self {
             Secrets::Memory(m) => Ok(m.lock().expect("verrou sain").get(key).cloned()),
+            Secrets::Vault(v) => v.get(key).map_err(unavailable),
+            #[cfg(feature = "desktop")]
             Secrets::Keyring => {
                 let ring = open().await?;
                 let items = ring.search_items(&attributes(key)).await.map_err(unavailable)?;
@@ -79,6 +94,8 @@ impl Secrets {
                 m.lock().expect("verrou sain").insert(key.to_owned(), secret.to_owned());
                 Ok(())
             }
+            Secrets::Vault(v) => v.set(key, secret).map_err(unavailable),
+            #[cfg(feature = "desktop")]
             Secrets::Keyring => open()
                 .await?
                 .create_item(&format!("Epistola : {key}"), &attributes(key), secret, true)
@@ -89,6 +106,7 @@ impl Secrets {
 
     pub async fn delete(&self, key: &str) -> Result<()> {
         // Le compte appartient au bureau : il y reste configuré.
+        #[cfg(feature = "desktop")]
         if goa::id_of(key).is_some() {
             return Ok(());
         }
@@ -97,17 +115,21 @@ impl Secrets {
                 m.lock().expect("verrou sain").remove(key);
                 Ok(())
             }
+            Secrets::Vault(v) => v.delete(key).map_err(unavailable),
+            #[cfg(feature = "desktop")]
             Secrets::Keyring => open().await?.delete(&attributes(key)).await.map_err(unavailable),
         }
     }
 }
 
+#[cfg(feature = "desktop")]
 async fn open() -> Result<oo7::Keyring> {
     let ring = oo7::Keyring::new().await.map_err(unavailable)?;
     ring.unlock().await.map_err(unavailable)?;
     Ok(ring)
 }
 
+#[cfg(feature = "desktop")]
 fn attributes(key: &str) -> HashMap<&'static str, String> {
     HashMap::from([("application", "io.github.mrp1xel.Epistola2".to_owned()), ("key", key.to_owned())])
 }
