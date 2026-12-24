@@ -67,7 +67,7 @@ impl MessageList {
 
         let tabs = gtk::Box::builder().css_classes(["ep-tabs"]).homogeneous(false).margin_top(12).build();
         let mut tab_buttons: Vec<(Option<Category>, gtk::ToggleButton)> = Vec::new();
-        for c in Category::ALL.iter().copied().map(Some).chain([None]) {
+        for c in [None].into_iter().chain(Category::ALL.iter().copied().map(Some)) {
             let b = gtk::ToggleButton::builder().label(c.map_or("Tout", Category::label)).hexpand(true).build();
             if let Some((_, first)) = tab_buttons.first() {
                 b.set_group(Some(first));

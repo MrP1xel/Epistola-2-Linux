@@ -42,7 +42,7 @@ Le courrier est dans `~/.local/share/epistola2` et `~/.cache/epistola2`.
 ## Ce qui marche
 
 - Réception IMAP avec notification immédiate (IDLE), dossiers, étiquettes Gmail, envoi SMTP
-- Principale, Transactions, Mises à jour, Promotions, et les boîtes Colis et Factures. Les détails d'un message disent pourquoi il a été classé là.
+- Toute la réception, ou triée en Principale, Transactions, Mises à jour et Promotions, avec les boîtes Colis et Factures. Les détails d'un message disent pourquoi il a été classé là.
 - Archiver, supprimer, déplacer, étiqueter, signaler et rappeler plus tard, avec annulation. Les actions faites hors ligne partent à la reconnexion.
 - Recherche dans les messages téléchargés : `from:claire has:attachment before:2026-12-01 -promo`
 - Rédaction en Markdown léger, brouillons enregistrés tout seuls, annulation d'envoi pendant 5 secondes

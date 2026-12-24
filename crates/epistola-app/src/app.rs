@@ -164,10 +164,8 @@ impl Component for App {
             root.set_default_size(w, h);
         }
         let account = setting("account").and_then(|a| a.parse().ok());
-        let tab = match setting("tab").as_deref() {
-            Some("all") => None,
-            saved => Some(saved.and_then(Category::parse).unwrap_or(Category::Primary)),
-        };
+        // Sans choix enregistré, toute la réception : un tri ne doit pas passer pour une perte.
+        let tab = setting("inbox_tab").as_deref().and_then(Category::parse);
         let list_width = setting("list_width").and_then(|w| w.parse().ok()).unwrap_or(504);
 
         let engine = if init.demo {
@@ -286,7 +284,7 @@ impl App {
             Msg::SelectCategory(c) => {
                 if self.category != c {
                     self.category = c;
-                    self.store.borrow().set_setting("tab", c.map_or("all", Category::as_str))?;
+                    self.store.borrow().set_setting("inbox_tab", c.map_or("all", Category::as_str))?;
                     self.navigate(w);
                 }
             }

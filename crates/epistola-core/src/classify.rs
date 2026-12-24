@@ -180,6 +180,18 @@ mod tests {
     }
 
     #[test]
+    fn usual_automatic_mail_is_not_primary() {
+        for (addr, subject, list) in [
+            ("no-reply@accounts.google.com", "Security alert", false),
+            ("ne-pas-repondre@paie.test", "Nouveau bulletin disponible", false),
+            ("contact@podcast.test", "On était 1 000. Merci !", true),
+        ] {
+            let s = Signals { from_addr: addr, subject, list_unsubscribe: list, ..Default::default() };
+            assert_ne!(run(s).0, Category::Primary, "{addr}");
+        }
+    }
+
+    #[test]
     fn invoice_is_never_promotional() {
         let s = Signals {
             from_addr: "promo@boutique.test",
