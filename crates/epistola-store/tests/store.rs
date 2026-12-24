@@ -1,0 +1,228 @@
+use epistola_core::mime::Headers;
+use epistola_core::*;
+use epistola_store::*;
+
+fn account(s: &mut Store, name: &str, gmail: bool) -> AccountId {
+    s.add_account(&NewAccount {
+        address: format!("moi@{name}.test"),
+        display_name: None,
+        short_label: name.into(),
+        imap: ("localhost".into(), 143, Security::Plain),
+        smtp: ("localhost".into(), 25, Security::Plain),
+        login: "moi".into(),
+        auth_kind: AuthKind::Password,
+        is_gmail: gmail,
+    })
+    .unwrap()
+}
+
+fn setup() -> (Store, AccountId, FolderId) {
+    let mut s = Store::open_in_memory().unwrap();
+    let a = account(&mut s, "un", false);
+    let inbox = s.upsert_folder(a, "INBOX", "INBOX", Some(FolderRole::Inbox)).unwrap();
+    (s, a, inbox)
+}
+
+fn msg(folder: FolderId, uid: u32, from: &str, subject: &str) -> NewMessage {
+    NewMessage {
+        folder_id: folder,
+        uid: Some(uid),
+        headers: Headers {
+            message_id: Some(format!("{folder}.{uid}@x")),
+            from: Address::new(None, from),
+            subject: subject.into(),
+            date: Some(1_700_000_000 + uid as i64),
+            ..Default::default()
+        },
+        received: 1_700_000_000 + uid as i64,
+        ..Default::default()
+    }
+}
+
+fn query(view: View) -> ListQuery {
+    ListQuery { account: None, view, category: None, search: String::new(), limit: 100 }
+}
+
+fn search(s: &Store, q: &str) -> Vec<String> {
+    let q = ListQuery { search: q.into(), ..query(View::Inbox) };
+    s.list(&q).unwrap().into_iter().map(|r| r.subject).collect()
+}
+
+#[test]
+fn archive_then_undo_before_sync_leaves_no_trace() {
+    let (mut s, a, inbox) = setup();
+    let id = s.ingest(a, inbox, &[msg(inbox, 7, "claire@x.test", "Bonjour")]).unwrap()[0];
+    let undo = s.apply(&[id], &Action::Move(Target::Archive)).unwrap();
+    assert!(s.list(&query(View::Inbox)).unwrap().is_empty());
+    // Une synchro pendant l'attente ne doit pas ramener le message.
+    assert!(s.ingest(a, inbox, &[msg(inbox, 7, "claire@x.test", "Bonjour")]).unwrap().is_empty());
+    s.undo(&undo).unwrap();
+    assert_eq!(s.location(id).unwrap(), (a, inbox, Some(7), Some(format!("{inbox}.7@x"))));
+    assert_eq!(s.next_pending(a).unwrap(), None);
+}
+
+#[test]
+fn undo_after_sync_queues_the_inverse() {
+    let (mut s, a, inbox) = setup();
+    let id = s.ingest(a, inbox, &[msg(inbox, 7, "claire@x.test", "Bonjour")]).unwrap()[0];
+    let undo = s.apply(&[id], &Action::Move(Target::Trash)).unwrap();
+    let p = s.next_pending(a).unwrap().unwrap();
+    s.pending_done(&p).unwrap();
+    let trash = s.folder_by_role(a, FolderRole::Trash).unwrap().unwrap().id;
+    // Le serveur annonce le message dans la corbeille : pas de doublon.
+    let mut there = msg(trash, 3, "claire@x.test", "Bonjour");
+    there.headers.message_id = Some(format!("{inbox}.7@x"));
+    assert!(s.ingest(a, trash, &[there]).unwrap().is_empty());
+    s.undo(&undo).unwrap();
+    let p = s.next_pending(a).unwrap().unwrap();
+    assert!(matches!(p.kind, PendingKind::Move { at, to } if at.folder == trash && at.uid == Some(3) && to == inbox));
+    assert_eq!(s.list(&query(View::Inbox)).unwrap().len(), 1);
+}
+
+#[test]
+fn refused_action_is_reverted_and_kept_visible() {
+    let (mut s, a, inbox) = setup();
+    let id = s.ingest(a, inbox, &[msg(inbox, 7, "claire@x.test", "Bonjour")]).unwrap()[0];
+    s.apply(&[id], &Action::Move(Target::Archive)).unwrap();
+    let p = s.next_pending(a).unwrap().unwrap();
+    s.pending_failed(&p, "quota").unwrap();
+    assert_eq!(s.list(&query(View::Inbox)).unwrap().len(), 1);
+    assert_eq!(s.failed_actions().unwrap()[0].2, "quota");
+}
+
+#[test]
+fn interrupted_send_is_never_replayed() {
+    let (mut s, a, _) = setup();
+    let send = |t| PendingKind::Send { eml_path: "x".into(), from: "a".into(), recipients: vec![], not_before: t, draft_id: None };
+    s.enqueue(a, None, &send(now() + 60)).unwrap();
+    assert_eq!(s.next_pending(a).unwrap(), None, "envoi différé");
+    s.enqueue(a, None, &send(0)).unwrap();
+    assert!(s.next_pending(a).unwrap().is_some());
+    assert_eq!(s.recover_pending().unwrap(), 1);
+    assert_eq!(s.next_pending(a).unwrap(), None);
+    assert_eq!(s.failed_actions().unwrap().len(), 1);
+}
+
+#[test]
+fn permanent_deletion_only_from_trash() {
+    let (mut s, a, inbox) = setup();
+    let id = s.ingest(a, inbox, &[msg(inbox, 7, "claire@x.test", "Bonjour")]).unwrap()[0];
+    assert!(s.apply(&[id], &Action::DeleteForever).is_err());
+    assert_eq!(s.list(&query(View::Inbox)).unwrap().len(), 1);
+}
+
+#[test]
+fn threads_join_whatever_the_order() {
+    let (mut s, a, inbox) = setup();
+    let mut m = [msg(inbox, 1, "a@x.test", "Sujet"), msg(inbox, 2, "b@x.test", "Re: Sujet"), msg(inbox, 3, "a@x.test", "Re: Sujet")];
+    m[1].headers.references = vec![format!("{inbox}.1@x")];
+    m[2].headers.references = vec![format!("{inbox}.2@x")];
+    // Du plus récent au plus ancien, le chaînon central en dernier.
+    let order = [m[2].clone(), m[0].clone(), m[1].clone()];
+    s.ingest(a, inbox, &order).unwrap();
+    let rows = s.list(&query(View::Inbox)).unwrap();
+    assert!(rows.iter().all(|r| r.thread_count == 3), "{rows:?}");
+    let last = s.message(rows[0].id).unwrap();
+    assert_eq!(s.thread(&last).unwrap().len(), 2);
+}
+
+#[test]
+fn gmail_copies_are_shown_once_and_share_flags() {
+    let mut s = Store::open_in_memory().unwrap();
+    let a = account(&mut s, "gmail", true);
+    let inbox = s.upsert_folder(a, "INBOX", "INBOX", Some(FolderRole::Inbox)).unwrap();
+    let keep = s.upsert_folder(a, "A CONSERVER", "A CONSERVER", None).unwrap();
+    s.upsert_folder(a, "[Gmail]/All Mail", "Tous", Some(FolderRole::All)).unwrap();
+    s.upsert_label(a, "A CONSERVER", Some(keep)).unwrap();
+    for f in [keep, inbox] {
+        let mut m = msg(f, 1, "x@y.test", "Note importante");
+        m.gmail_msgid = Some(99);
+        s.ingest(a, f, &[m]).unwrap();
+    }
+    assert_eq!(search(&s, "importante").len(), 1);
+    let id = s.list(&query(View::Inbox)).unwrap()[0].id;
+    assert_eq!(s.message(id).unwrap().labels, ["A CONSERVER"]);
+    s.apply(&[id], &Action::SetRead(true)).unwrap();
+    assert_eq!(s.count(None, &View::ToKeep, true).unwrap(), 0);
+    s.apply(&[id], &Action::Move(Target::Archive)).unwrap();
+    assert_eq!(s.count(None, &View::ToKeep, false).unwrap(), 1);
+    assert_eq!(s.count(None, &View::Inbox, false).unwrap(), 0);
+}
+
+#[test]
+fn search_operators() {
+    let (mut s, a, inbox) = setup();
+    let mut facture = msg(inbox, 1, "compta@x.test", "Facture d'été");
+    facture.size = 2 << 20;
+    facture.attachment_names = vec!["f.pdf".into()];
+    let ticket = msg(inbox, 2, "promo@y.test", "Ticket");
+    s.ingest(a, inbox, &[facture, ticket, msg(inbox, 3, "claire@z.test", "Réunion")]).unwrap();
+    assert_eq!(search(&s, "(facture OR ticket) larger:1MB -from:promo"), ["Facture d'été"]);
+    assert_eq!(search(&s, "reun"), ["Réunion"]);
+    assert_eq!(search(&s, "has:attachment"), ["Facture d'été"]);
+    assert_eq!(search(&s, "from:claire@z.test is:unread in:inbox account:un"), ["Réunion"]);
+    assert_eq!(search(&s, "-reunion").len(), 2);
+    for hostile in ["\"", "AND", "* ^", "a\"b OR", "NEAR(", "from:\"", "{x}:y", "'; DROP TABLE messages"] {
+        search(&s, hostile);
+    }
+}
+
+#[test]
+fn body_becomes_searchable_and_reclassifies() {
+    let (mut s, a, inbox) = setup();
+    let id = s.ingest(a, inbox, &[msg(inbox, 1, "noreply@shop.test", "Bonjour")]).unwrap()[0];
+    assert_eq!(s.message(id).unwrap().row.category, Some(Category::Updates));
+    s.save_body(id, &BodyUpdate { text: Some("Voici votre numéro de suivi : XY42".into()), ..Default::default() }).unwrap();
+    assert_eq!(search(&s, "XY42").len(), 1);
+    assert_eq!(s.count(None, &View::Parcels, false).unwrap(), 1);
+}
+
+#[test]
+fn learned_rules_are_explicit_and_reversible() {
+    let (mut s, a, inbox) = setup();
+    let id = s.ingest(a, inbox, &[msg(inbox, 1, "Claire@x.test", "Bonjour")]).unwrap()[0];
+    s.learn_sender("claire@x.test", Category::Updates, None).unwrap();
+    assert_eq!(s.message(id).unwrap().row.reason.as_deref(), Some("Règle apprise : claire@x.test"));
+    assert_eq!(s.learned_rules().unwrap()[0].2, 1);
+    s.forget_rule("claire@x.test").unwrap();
+    assert_eq!(s.message(id).unwrap().row.category, Some(Category::Primary));
+    s.classify_manually(id, Category::Promotions, None).unwrap();
+    s.save_body(id, &BodyUpdate::default()).unwrap();
+    assert_eq!(s.message(id).unwrap().row.category, Some(Category::Promotions));
+}
+
+#[test]
+fn snooze_hides_until_due() {
+    let (mut s, a, inbox) = setup();
+    let id = s.ingest(a, inbox, &[msg(inbox, 1, "claire@x.test", "Bonjour")]).unwrap()[0];
+    s.apply(&[id], &Action::SetRead(true)).unwrap();
+    s.apply(&[id], &Action::Snooze(Some(now() + 60))).unwrap();
+    assert_eq!(s.count(None, &View::Inbox, false).unwrap(), 0);
+    assert_eq!(s.count(None, &View::Reminders, false).unwrap(), 1);
+    s.apply(&[id], &Action::Snooze(Some(now() - 1))).unwrap();
+    assert_eq!(s.wake_reminders().unwrap(), [id]);
+    assert_eq!(s.count(None, &View::Inbox, true).unwrap(), 1);
+}
+
+#[test]
+fn server_flags_do_not_override_a_waiting_action() {
+    let (mut s, a, inbox) = setup();
+    let id = s.ingest(a, inbox, &[msg(inbox, 1, "claire@x.test", "Bonjour")]).unwrap()[0];
+    s.apply(&[id], &Action::SetRead(true)).unwrap();
+    let server = [FlagUpdate { uid: 1, is_read: false, is_flagged: false, is_answered: false }];
+    assert!(!s.update_flags(inbox, &server).unwrap());
+    let p = s.next_pending(a).unwrap().unwrap();
+    s.pending_done(&p).unwrap();
+    assert!(s.update_flags(inbox, &server).unwrap());
+    assert!(!s.message(id).unwrap().row.is_read);
+}
+
+#[test]
+fn deleting_an_account_removes_everything() {
+    let (mut s, a, inbox) = setup();
+    s.upsert_label(a, "X", Some(inbox)).unwrap();
+    let id = s.ingest(a, inbox, &[msg(inbox, 1, "claire@x.test", "Bonjour")]).unwrap()[0];
+    s.apply(&[id], &Action::SetFlagged(true)).unwrap();
+    s.delete_account(a).unwrap();
+    assert!(search(&s, "bonjour").is_empty());
+}

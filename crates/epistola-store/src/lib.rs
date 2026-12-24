@@ -1,0 +1,346 @@
+//! Stockage local : la base SQLite est la source de vérité de l'interface.
+
+mod actions;
+mod ingest;
+mod list;
+
+pub use actions::{Action, PendingAction, PendingKind, Target, Undo};
+pub use ingest::{BodyUpdate, FlagUpdate, NewMessage};
+pub use list::{Counts, ListQuery, MessageDetail, MessageRow, ThreadItem};
+
+use epistola_core::*;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("base locale : {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("fichier local : {0}")]
+    Io(#[from] std::io::Error),
+    #[error("données locales : {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("cette base vient d'une version plus récente d'Epistola (schéma {0})")]
+    TooRecent(i64),
+    #[error("{0}")]
+    Invalid(String),
+}
+pub type Result<T> = std::result::Result<T, Error>;
+
+const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_initial.sql")];
+
+pub struct Store {
+    pub(crate) db: Connection,
+    path: Option<PathBuf>,
+}
+
+pub fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Paramètres d'un compte à créer.
+#[derive(Debug, Clone)]
+pub struct NewAccount {
+    pub address: String,
+    pub display_name: Option<String>,
+    pub short_label: String,
+    pub imap: (String, u16, Security),
+    pub smtp: (String, u16, Security),
+    pub login: String,
+    pub auth_kind: AuthKind,
+    pub is_gmail: bool,
+}
+
+/// Couleurs attribuées dans l'ordre d'ajout des comptes.
+pub const ACCOUNT_COLORS: [&str; 6] = ["#2563EB", "#7C3AED", "#16A34A", "#D97706", "#0D9488", "#DB2777"];
+const LABEL_COLORS: [&str; 6] = ["#B3312A", "#2563EB", "#16A34A", "#D97706", "#7C3AED", "#0D9488"];
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let db = Connection::open(path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Le courrier ne regarde que son propriétaire.
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        Self::init(db, Some(path.to_owned()))
+    }
+
+    pub fn open_in_memory() -> Result<Self> {
+        Self::init(Connection::open_in_memory()?, None)
+    }
+
+    /// Nouvelle connexion à la même base, pour un autre fil d'exécution.
+    pub fn reopen(&self) -> Result<Self> {
+        match &self.path {
+            Some(p) => Self::open(p),
+            None => Err(Error::Invalid("une base en mémoire n'a qu'une connexion".into())),
+        }
+    }
+
+    fn init(mut db: Connection, path: Option<PathBuf>) -> Result<Self> {
+        db.busy_timeout(Duration::from_secs(10))?;
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        db.pragma_update(None, "foreign_keys", "ON")?;
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let version: i64 = tx.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version > MIGRATIONS.len() as i64 {
+            return Err(Error::TooRecent(version));
+        }
+        for (i, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "user_version", i as i64 + 1)?;
+        }
+        tx.commit()?;
+        Ok(Self { db, path })
+    }
+
+    // --- Comptes ---------------------------------------------------------
+
+    pub fn add_account(&mut self, a: &NewAccount) -> Result<AccountId> {
+        let tx = self.db.transaction()?;
+        let order: i64 = tx.query_row("SELECT COALESCE(MAX(sort_order) + 1, 0) FROM accounts", [], |r| r.get(0))?;
+        tx.execute(
+            "INSERT INTO accounts (address, display_name, short_label, color, imap_host, imap_port, imap_security,
+               smtp_host, smtp_port, smtp_security, login, auth_kind, secret_ref, is_gmail, sort_order)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
+            params![
+                a.address, a.display_name, a.short_label, ACCOUNT_COLORS[order as usize % ACCOUNT_COLORS.len()],
+                a.imap.0, a.imap.1, a.imap.2.as_str(), a.smtp.0, a.smtp.1, a.smtp.2.as_str(), a.login,
+                a.auth_kind.as_str(), format!("epistola/{}", a.address), a.is_gmail, order
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.commit()?;
+        Ok(id)
+    }
+
+    pub fn delete_account(&mut self, id: AccountId) -> Result<()> {
+        self.db.execute("DELETE FROM accounts WHERE id = ?1", [id])?;
+        Ok(())
+    }
+
+    pub fn accounts(&self) -> Result<Vec<Account>> {
+        self.db
+            .prepare_cached("SELECT * FROM accounts ORDER BY sort_order, id")?
+            .query_map([], account)?
+            .map(|r| r.map_err(Into::into))
+            .collect()
+    }
+
+    pub fn account(&self, id: AccountId) -> Result<Account> {
+        Ok(self.db.query_row("SELECT * FROM accounts WHERE id = ?1", [id], account)?)
+    }
+
+    // --- Dossiers --------------------------------------------------------
+
+    pub fn upsert_folder(&self, account: AccountId, path: &str, name: &str, role: Option<FolderRole>) -> Result<FolderId> {
+        Ok(self.db.query_row(
+            "INSERT INTO folders (account_id, imap_path, display_name, role) VALUES (?1,?2,?3,?4)
+             ON CONFLICT (account_id, imap_path) DO UPDATE SET display_name = excluded.display_name, role = excluded.role
+             RETURNING id",
+            params![account, path, name, role.map(FolderRole::as_str)],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn folders(&self, account: AccountId) -> Result<Vec<Folder>> {
+        self.db
+            .prepare_cached("SELECT * FROM folders WHERE account_id = ?1 AND is_local = 0 ORDER BY role IS NULL, display_name COLLATE NOCASE")?
+            .query_map([account], folder)?
+            .map(|r| r.map_err(Into::into))
+            .collect()
+    }
+
+    pub fn folder(&self, id: FolderId) -> Result<Folder> {
+        Ok(self.db.query_row("SELECT * FROM folders WHERE id = ?1", [id], folder)?)
+    }
+
+    pub fn folder_by_role(&self, account: AccountId, role: FolderRole) -> Result<Option<Folder>> {
+        Ok(self
+            .db
+            .query_row("SELECT * FROM folders WHERE account_id = ?1 AND role = ?2 ORDER BY id LIMIT 1", params![account, role.as_str()], folder)
+            .optional()?)
+    }
+
+    /// Dossier d'un rôle, déclaré localement s'il manque ; le moteur le crée sur le serveur.
+    pub(crate) fn ensure_role(db: &Connection, account: AccountId, role: FolderRole) -> Result<FolderId> {
+        let found: Option<FolderId> = db
+            .query_row("SELECT id FROM folders WHERE account_id = ?1 AND role = ?2 ORDER BY id LIMIT 1", params![account, role.as_str()], |r| r.get(0))
+            .optional()?;
+        if let Some(id) = found {
+            return Ok(id);
+        }
+        let path = match role {
+            FolderRole::Inbox => "INBOX",
+            FolderRole::Sent => "Sent",
+            FolderRole::Drafts => "Drafts",
+            FolderRole::Trash => "Trash",
+            FolderRole::Spam => "Junk",
+            FolderRole::Archive => "Archive",
+            FolderRole::All => return Err(Error::Invalid("« Tous les messages » n'est pas visible en IMAP dans les réglages Gmail".into())),
+        };
+        Ok(db.query_row(
+            "INSERT INTO folders (account_id, imap_path, display_name, role) VALUES (?1, ?2, ?2, ?3)
+             ON CONFLICT (account_id, imap_path) DO UPDATE SET role = excluded.role RETURNING id",
+            params![account, path, role.as_str()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Retire les dossiers qui n'existent plus sur le serveur.
+    pub fn retain_folders(&mut self, account: AccountId, keep: &[FolderId]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        let gone: Vec<FolderId> = {
+            let mut st = tx.prepare("SELECT id FROM folders WHERE account_id = ?1 AND is_local = 0 AND uidvalidity IS NOT NULL")?;
+            let ids = st.query_map([account], |r| r.get(0))?.collect::<rusqlite::Result<Vec<FolderId>>>()?;
+            ids.into_iter().filter(|id| !keep.contains(id)).collect()
+        };
+        for id in gone {
+            tx.execute("DELETE FROM labels WHERE folder_id = ?1", [id])?;
+            tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn set_folder_sync(&self, id: FolderId, uidvalidity: u32, uidnext: Option<u32>, modseq: Option<u64>) -> Result<()> {
+        self.db.execute(
+            "UPDATE folders SET uidvalidity = ?2, uidnext = COALESCE(?3, uidnext), highest_modseq = ?4, last_sync_at = ?5 WHERE id = ?1",
+            params![id, uidvalidity, uidnext, modseq.map(|m| m as i64), now()],
+        )?;
+        Ok(())
+    }
+
+    /// `UIDVALIDITY` a changé : les UID connus ne veulent plus rien dire.
+    pub fn reset_folder(&mut self, id: FolderId) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute(
+            "UPDATE pending_actions SET state = 'failed', last_error = 'Le serveur a renuméroté ce dossier'
+             WHERE state IN ('pending','applying') AND json_extract(payload, '$.folder') = ?1 AND json_extract(payload, '$.uid') IS NOT NULL",
+            [id],
+        )?;
+        tx.execute("DELETE FROM messages WHERE folder_id = ?1", [id])?;
+        tx.execute("UPDATE folders SET uidvalidity = NULL, uidnext = NULL, highest_modseq = NULL WHERE id = ?1", [id])?;
+        recount(&tx, id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // --- Étiquettes ------------------------------------------------------
+
+    pub fn upsert_label(&self, account: AccountId, name: &str, folder: Option<FolderId>) -> Result<i64> {
+        let order: i64 = self.db.query_row("SELECT COUNT(DISTINCT name) FROM labels WHERE name <> ?1", [name], |r| r.get(0))?;
+        // Même couleur pour la même étiquette dans tous les comptes.
+        let color: Option<String> = self.db.query_row("SELECT color FROM labels WHERE name = ?1 LIMIT 1", [name], |r| r.get(0)).optional()?;
+        let color = color.unwrap_or_else(|| LABEL_COLORS[order as usize % LABEL_COLORS.len()].to_owned());
+        Ok(self.db.query_row(
+            "INSERT INTO labels (account_id, folder_id, name, color, sort_order) VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT (account_id, name) DO UPDATE SET folder_id = COALESCE(excluded.folder_id, folder_id) RETURNING id",
+            params![account, folder, name, color, order],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn label_names(&self, account: Option<AccountId>) -> Result<Vec<String>> {
+        self.db
+            .prepare_cached("SELECT name FROM labels WHERE ?1 IS NULL OR account_id = ?1 GROUP BY name ORDER BY MIN(sort_order), name")?
+            .query_map([account], |r| r.get(0))?
+            .map(|r| r.map_err(Into::into))
+            .collect()
+    }
+
+    // --- Réglages --------------------------------------------------------
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+    }
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_vip(&self, address: &str, vip: bool) -> Result<()> {
+        let sql = if vip { "INSERT OR IGNORE INTO vip_senders (address) VALUES (?1)" } else { "DELETE FROM vip_senders WHERE address = ?1" };
+        self.db.execute(sql, [address.to_lowercase()])?;
+        Ok(())
+    }
+
+    pub fn is_vip(&self, address: &str) -> Result<bool> {
+        Ok(self.db.query_row("SELECT EXISTS (SELECT 1 FROM vip_senders WHERE address = ?1)", [address.to_lowercase()], |r| r.get(0))?)
+    }
+
+    /// Adresses déjà utilisées, les plus fréquentes d'abord.
+    pub fn complete_address(&self, prefix: &str, limit: usize) -> Result<Vec<Address>> {
+        let p = prefix.trim().to_lowercase().replace(['%', '_', '\\'], "");
+        if p.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.db
+            .prepare_cached("SELECT name, address FROM known_addresses WHERE address LIKE ?1 || '%' OR name LIKE '%' || ?1 || '%' ORDER BY sent_count DESC, address LIMIT ?2")?
+            .query_map(params![p, limit as i64], |r| Ok(Address { name: r.get(0)?, addr: r.get(1)? }))?
+            .map(|r| r.map_err(Into::into))
+            .collect()
+    }
+}
+
+/// Recalcule les compteurs d'un dossier, dans la transaction qui l'a modifié.
+pub(crate) fn recount(db: &Connection, folder: FolderId) -> Result<()> {
+    db.prepare_cached(
+        "UPDATE folders SET (unread_count, total_count) =
+           (SELECT COUNT(*) FILTER (WHERE is_read = 0), COUNT(*) FROM messages WHERE folder_id = ?1) WHERE id = ?1",
+    )?
+    .execute([folder])?;
+    Ok(())
+}
+
+fn conversion(column: &str) -> rusqlite::Error {
+    rusqlite::Error::InvalidColumnName(column.to_owned())
+}
+
+fn account(r: &Row) -> rusqlite::Result<Account> {
+    let security = |c: &str| Security::parse(&r.get::<_, String>(c)?).ok_or_else(|| conversion(c));
+    Ok(Account {
+        id: r.get("id")?,
+        address: r.get("address")?,
+        display_name: r.get("display_name")?,
+        short_label: r.get("short_label")?,
+        color: r.get("color")?,
+        imap_host: r.get("imap_host")?,
+        imap_port: r.get("imap_port")?,
+        imap_security: security("imap_security")?,
+        smtp_host: r.get("smtp_host")?,
+        smtp_port: r.get("smtp_port")?,
+        smtp_security: security("smtp_security")?,
+        login: r.get("login")?,
+        auth_kind: AuthKind::parse(&r.get::<_, String>("auth_kind")?).ok_or_else(|| conversion("auth_kind"))?,
+        secret_ref: r.get("secret_ref")?,
+        is_gmail: r.get("is_gmail")?,
+        enabled: r.get("enabled")?,
+    })
+}
+
+fn folder(r: &Row) -> rusqlite::Result<Folder> {
+    Ok(Folder {
+        id: r.get("id")?,
+        account_id: r.get("account_id")?,
+        imap_path: r.get("imap_path")?,
+        display_name: r.get("display_name")?,
+        role: r.get::<_, Option<String>>("role")?.as_deref().and_then(FolderRole::parse),
+        uidvalidity: r.get("uidvalidity")?,
+        uidnext: r.get("uidnext")?,
+        highest_modseq: r.get::<_, Option<i64>>("highest_modseq")?.map(|m| m as u64),
+        unread_count: r.get("unread_count")?,
+        total_count: r.get("total_count")?,
+    })
+}

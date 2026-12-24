@@ -1,0 +1,23 @@
+[package]
+name = "epistola-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+epistola-core.workspace = true
+epistola-store.workspace = true
+epistola-sync.workspace = true
+relm4 = { version = "0.10", default-features = false, features = ["libadwaita", "gnome_46"] }
+webkit6 = { version = "0.5", features = ["v2_44"] }
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+chrono.workspace = true
+
+[build-dependencies]
+glib-build-tools = "0.21"
+
+[[bin]]
+name = "epistola"
+path = "src/main.rs"

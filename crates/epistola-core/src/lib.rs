@@ -1,0 +1,15 @@
+//! Cœur d'Epistola : modèles, classement, recherche et traitement du contenu.
+//!
+//! Cette bibliothèque ne dépend ni de GTK, ni de Tokio, ni de SQLite, pour
+//! rester réutilisable par une future version Android.
+
+pub mod classify;
+pub mod compose;
+pub mod html;
+pub mod ics;
+pub mod mime;
+pub mod model;
+pub mod query;
+pub mod text;
+
+pub use model::*;
