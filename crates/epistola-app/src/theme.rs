@@ -11,7 +11,7 @@ const LIGHT: &[(&str, &str)] = &[
     ("text", "#3A2C1E"), ("muted", "#7A6546"),
     ("wax", "#B3312A"), ("on_wax", "#FFF7E8"), ("link", "#B3312A"),
     ("hover", "rgba(122,90,40,.12)"), ("hover_soft", "rgba(122,90,40,.05)"),
-    ("warn", "#FBF0D3"), ("warn_text", "#6E470D"),
+    ("warn", "#FBF0D3"), ("warn_text", "#6E470D"), ("safe", "#2F7138"),
 ];
 
 const DARK: &[(&str, &str)] = &[
@@ -22,7 +22,7 @@ const DARK: &[(&str, &str)] = &[
     ("text", "#EFE3CB"), ("muted", "#B8A888"),
     ("wax", "#C8402F"), ("on_wax", "#FFF7E8"), ("link", "#EF8A76"),
     ("hover", "rgba(239,227,203,.09)"), ("hover_soft", "rgba(239,227,203,.04)"),
-    ("warn", "#4A3516"), ("warn_text", "#F2C879"),
+    ("warn", "#4A3516"), ("warn_text", "#F2C879"), ("safe", "#8CC98F"),
 ];
 
 fn palette(dark: bool) -> String {

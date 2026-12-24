@@ -51,6 +51,7 @@ pub fn icon(view: &View) -> &'static str {
         View::Unread => "mail-unread-symbolic",
         View::Parcels => "package-x-generic-symbolic",
         View::Invoices => "epistola-receipt-symbolic",
+        View::Threats => "epistola-threat-symbolic",
         View::ToKeep | View::Label(_) => "epistola-bookmark-symbolic",
     }
 }
@@ -112,7 +113,9 @@ impl Sidebar {
 
         let labels = || counts.labels.iter().map(|(name, color, _)| (View::Label(name.clone()), color.clone()));
         let fixed = |v: &View| (v.clone(), String::new());
-        let shape: Shape = match favourites {
+        // « Menaces » n'apparaît que s'il y en a.
+        let threats = *view == View::Threats || counts.views.get(&View::Threats).is_some_and(|n| *n > 0);
+        let mut shape: Shape = match favourites {
             None => {
                 [View::FOLDERS.iter().map(fixed).collect(), View::SMART.iter().map(fixed).collect(), labels().collect(), Vec::new()]
             }
@@ -127,6 +130,9 @@ impl Sidebar {
                 ]
             }
         };
+        if !threats {
+            shape.iter_mut().for_each(|part| part.retain(|(v, _)| *v != View::Threats));
+        }
         if shape[3].iter().any(|(v, _)| v == view) {
             self.others_open.set(true);
             if let Some(b) = &self.others {

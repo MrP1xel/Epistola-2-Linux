@@ -5,6 +5,7 @@ use crate::widgets::*;
 use epistola_core::{AuthKind, Category, FolderRole, Security, SmartMailbox};
 use epistola_store::{NewAccount, Store};
 use epistola_sync::{Secrets, SystemAccount};
+use epistola_sync::Antivirus;
 use relm4::Sender;
 use relm4::adw::{self, prelude::*};
 use relm4::gtk::{self, gio, glib};
@@ -461,7 +462,7 @@ fn remove_row(title: &str, subtitle: &str, tooltip: &str, on_remove: impl Fn() +
     row
 }
 
-pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, page_name: Option<&str>, sender: &Sender<Msg>) {
+pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, page_name: Option<&str>, antivirus: Antivirus, sender: &Sender<Msg>) {
     let dialog = adw::PreferencesDialog::builder().title("Réglages").build();
     let page = adw::PreferencesPage::builder().title("Général").icon_name("emblem-system-symbolic").build();
 
@@ -591,10 +592,51 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, page_name: Op
     }
     sync.add(&failed);
     dialog.add(&sync);
+    dialog.add(&security_page(store, antivirus, sender));
     if let Some(name) = page_name {
         dialog.set_visible_page_name(name);
     }
     dialog.present(Some(parent));
+}
+
+const INSTALL: &str = "sudo apt install clamav-daemon";
+
+fn security_page(store: &Shared, antivirus: Antivirus, sender: &Sender<Msg>) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::builder().title("Sécurité").name("security").icon_name("epistola-safe-symbolic").build();
+    let group = adw::PreferencesGroup::builder()
+        .title("Antivirus")
+        .description("ClamAV analyse les pièces jointes sur cet ordinateur, sans rien envoyer ailleurs. Il reconnaît surtout les virus déjà connus.")
+        .build();
+    let state = adw::ActionRow::new();
+    let (title, detail) = match antivirus {
+        Antivirus::Ready(d) => {
+            let date = d.date.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.format("%d/%m/%Y").to_string());
+            let age = if d.is_old() { ". Elles sont trop anciennes : vérifie le service clamav-freshclam." } else { "" };
+            ("ClamAV est actif", format!("Définitions {}{age}", date.map_or("de date inconnue".into(), |d| format!("du {d}"))))
+        }
+        Antivirus::Unknown => ("Recherche de ClamAV…", String::new()),
+        Antivirus::Off => ("Analyse désactivée", String::new()),
+        Antivirus::Missing => ("ClamAV n'est pas installé", format!("Dans un terminal : {INSTALL}\nIl occupe environ 1,5 Go de mémoire en permanence.")),
+        Antivirus::Stopped => ("ClamAV ne répond pas", "Il télécharge peut-être ses définitions, ce qui prend quelques minutes après l'installation.".into()),
+    };
+    state.set_title(title);
+    state.set_subtitle(&glib::markup_escape_text(&detail));
+    state.set_subtitle_selectable(true);
+    if antivirus == Antivirus::Missing {
+        let copy = gtk::Button::builder().label("Copier la commande").valign(gtk::Align::Center).build();
+        copy.connect_clicked(|b| b.clipboard().set_text(INSTALL));
+        state.add_suffix(&copy);
+    }
+    group.add(&state);
+    let rescan = |row: adw::ComboRow| {
+        let s = sender.clone();
+        row.connect_selected_notify(move |_| s.emit(Msg::Rescan));
+        row
+    };
+    group.add(&rescan(combo(store, sender, "Analyser les pièces jointes", "antivirus", &[("on", "Oui"), ("off", "Non")], 0)));
+    group.add(&rescan(combo(store, sender, "Taille maximale analysée", "scan_max", &[("10", "10 Mo"), ("25", "25 Mo"), ("50", "50 Mo"), ("100", "100 Mo")], 1)));
+    page.add(&group);
+    page
 }
 
 pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {

@@ -35,6 +35,7 @@ Maintainer: MrP1xel <MrP1xel@users.noreply.github.com>
 Installed-Size: $(du -sk "$root/usr" | cut -f1)
 Depends: $depends, adwaita-icon-theme, ca-certificates
 Recommends: gnome-keyring | kwalletmanager, gnome-online-accounts, xdg-desktop-portal, gstreamer1.0-plugins-good, gstreamer1.0-libav
+Suggests: clamav-daemon
 Homepage: https://github.com/MrP1xel/Epistola-2-Linux
 Description: Client mail Epistola 2.0
  Plusieurs comptes IMAP dans une seule boîte, tri automatique expliqué

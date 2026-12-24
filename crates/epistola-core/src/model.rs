@@ -155,6 +155,8 @@ pub enum View {
     Parcels,
     Invoices,
     ToKeep,
+    /// Pièces jointes infectées, où que soit le message.
+    Threats,
     Label(String),
 }
 
@@ -166,7 +168,7 @@ impl View {
     pub const FOLDERS: [View; 10] = [
         View::Inbox, View::Vip, View::Flagged, View::Sent, View::Drafts, View::Trash, View::Archive, View::Spam, View::Reminders, View::All,
     ];
-    pub const SMART: [View; 5] = [View::Today, View::Unread, View::Parcels, View::Invoices, View::ToKeep];
+    pub const SMART: [View; 6] = [View::Today, View::Unread, View::Parcels, View::Invoices, View::ToKeep, View::Threats];
 
     /// Nom stable, pour les réglages.
     pub fn key(&self) -> String {
@@ -186,6 +188,7 @@ impl View {
             View::Parcels => "parcels",
             View::Invoices => "invoices",
             View::ToKeep => "to-keep",
+            View::Threats => "threats",
             View::Label(name) => return format!("label:{name}"),
         }
         .to_owned()
@@ -208,6 +211,7 @@ impl View {
             View::Parcels => "Colis",
             View::Invoices => "Factures",
             View::ToKeep => LABEL_KEEP,
+            View::Threats => "Menaces",
             View::Label(name) => return name.clone(),
         }
         .to_owned()

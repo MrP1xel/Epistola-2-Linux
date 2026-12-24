@@ -61,6 +61,9 @@
     <file>icons/scalable/actions/epistola-filters-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-search-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-eye-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-safe-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-threat-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-unscanned-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-thread-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-underline-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-unread-symbolic.svg</file>

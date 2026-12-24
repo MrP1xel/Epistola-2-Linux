@@ -1,6 +1,7 @@
 //! Lectures de l'interface : listes, détail, compteurs, recherche.
 
 use crate::ingest::labels_of;
+use crate::scans::INFECTED;
 use crate::{Result, Store, now};
 use chrono::Local;
 use epistola_core::query::{Expr, Flag};
@@ -84,6 +85,8 @@ pub struct MessageRow {
     pub authenticated: Option<bool>,
     /// Où en est le colis dont parle ce message.
     pub parcel: Option<parcel::Badge>,
+    /// Une pièce jointe contient un virus connu.
+    pub infected: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +171,7 @@ fn view_sql(view: &View, args: &mut Vec<Value>) -> String {
         View::Parcels => format!("{inbox} AND m.smart_mailbox = 'colis'"),
         View::Invoices => format!("{inbox} AND m.smart_mailbox = 'factures'"),
         View::ToKeep => label(LABEL_KEEP),
+        View::Threats => format!("{INFECTED} AND NOT {}", role("trash")),
         View::Label(name) => label(name),
     }
 }
@@ -265,7 +269,8 @@ fn mentions_folder(e: &Expr) -> bool {
     }
 }
 
-const ROW: &str = "m.id, m.account_id, m.from_name, m.from_addr, m.to_addrs, m.subject, m.snippet, m.date, m.is_read, m.is_flagged,
+static ROW: LazyLock<String> = LazyLock::new(|| format!("{INFECTED} AS infected, {COLUMNS}"));
+const COLUMNS: &str = "m.id, m.account_id, m.from_name, m.from_addr, m.to_addrs, m.subject, m.snippet, m.date, m.is_read, m.is_flagged,
   m.is_answered, m.has_attachment, m.category, m.category_reason, m.snoozed_until, m.authenticated,
   EXISTS (SELECT 1 FROM vip_senders v WHERE v.address = lower(m.from_addr)) AS is_vip,
   (SELECT COUNT(DISTINCT COALESCE(t.message_id, t.id)) FROM messages t WHERE t.thread_id = m.thread_id AND t.is_draft = 0) AS thread_count";
@@ -290,6 +295,7 @@ fn message_row(r: &Row) -> rusqlite::Result<MessageRow> {
         snoozed_until: r.get("snoozed_until")?,
         authenticated: r.get("authenticated")?,
         parcel: None,
+        infected: r.get("infected")?,
     })
 }
 
@@ -324,8 +330,9 @@ impl Store {
                 conditions.push(condition.into());
             }
         }
+        let row = &*ROW;
         let sql = format!(
-            "SELECT {ROW}, MIN(CASE WHEN f.role = 'inbox' THEN 0 ELSE m.id END) FROM messages m JOIN folders f ON f.id = m.folder_id
+            "SELECT {row}, MIN(CASE WHEN f.role = 'inbox' THEN 0 ELSE m.id END) FROM messages m JOIN folders f ON f.id = m.folder_id
              WHERE {} GROUP BY {DEDUP} ORDER BY {} LIMIT {}",
             conditions.join(" AND "),
             q.sort.sql(),
@@ -410,7 +417,7 @@ impl Store {
             let n = self.count(account, &view, true)?;
             out.views.insert(view, n);
         }
-        for view in [View::Flagged, View::Drafts, View::Archive, View::Today, View::Reminders] {
+        for view in [View::Flagged, View::Drafts, View::Archive, View::Today, View::Reminders, View::Threats] {
             let n = self.count(account, &view, false)?;
             out.views.insert(view, n);
         }
@@ -444,7 +451,8 @@ impl Store {
 
     pub fn message(&self, id: MessageId) -> Result<MessageDetail> {
         let sql = format!(
-            "SELECT {ROW}, m.folder_id, m.message_id, m.cc_addrs, m.body_text, m.body_html, m.eml_path, m.body_state, m.thread_id, m.list_unsubscribe FROM messages m WHERE m.id = ?1"
+            "SELECT {row}, m.folder_id, m.message_id, m.cc_addrs, m.body_text, m.body_html, m.eml_path, m.body_state, m.thread_id, m.list_unsubscribe FROM messages m WHERE m.id = ?1",
+            row = *ROW
         );
         let (folder, mut d) = self.db.prepare_cached(&sql)?.query_row([id], |r| {
             Ok((

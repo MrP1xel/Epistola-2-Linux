@@ -3,6 +3,7 @@
 //! Cette bibliothèque ne dépend ni de GTK, ni de Tokio, ni de SQLite, pour
 //! rester réutilisable par une future version Android.
 
+pub mod danger;
 pub mod classify;
 pub mod compose;
 pub mod html;

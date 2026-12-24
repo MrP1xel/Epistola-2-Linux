@@ -2,7 +2,7 @@
 
 use base64::prelude::*;
 use epistola_core::*;
-use epistola_store::{BodyUpdate, NewAccount, NewMessage, Store, now};
+use epistola_store::{Verdict, BodyUpdate, NewAccount, NewMessage, Store, now};
 
 struct Mail<'a> {
     account: usize,
@@ -136,7 +136,11 @@ pub fn fill(store: &mut Store, dir: &std::path::Path) -> epistola_store::Result<
         if m.subject.starts_with("Facture") {
             attachments.push(Attachment { filename: "facture-2026-114.pdf".into(), mime_type: "application/pdf".into(), size: 88_000, part: usize::MAX, ..Default::default() });
         }
+        let parts: Vec<usize> = attachments.iter().map(|a| a.part).collect();
         store.save_body(id, &BodyUpdate { text: parsed.text, html: parsed.html, eml_path, attachments, authenticated: None })?;
+        for part in parts {
+            store.set_fingerprint(id, part, "demo-sain", &[])?;
+        }
     }
 
     // Le début du fil, et de quoi remplir les autres dossiers.
@@ -156,7 +160,11 @@ pub fn fill(store: &mut Store, dir: &std::path::Path) -> epistola_store::Result<
     let spam = store.role_folder(accounts[0], FolderRole::Spam)?;
     let headers = mime::Headers { message_id: Some("spam@demo".into()), from: Address::new(Some("Votre Banque"), "alerte@banque-securite.test"), subject: "Votre compte sera bloqué".into(), date: Some(start - 9000), ..Default::default() };
     let id = store.ingest(accounts[0], spam, &[NewMessage { folder_id: spam, uid: Some(1), headers, received: start - 9000, ..Default::default() }])?[0];
-    store.save_body(id, &BodyUpdate { text: Some("Cliquez vite ici pour confirmer vos identifiants.".into()), ..Default::default() })?;
+    let trap = Attachment { filename: "releve.pdf.exe".into(), mime_type: "application/octet-stream".into(), size: 412_000, part: 1, ..Default::default() };
+    store.save_body(id, &BodyUpdate { text: Some("Cliquez vite ici pour confirmer vos identifiants.".into()), attachments: vec![trap], ..Default::default() })?;
+    store.set_fingerprint(id, 1, "demo-piege", &danger::inspect("releve.pdf.exe", b""))?;
+    store.set_scan("demo-sain", &Verdict::Clean, 1)?;
+    store.set_scan("demo-piege", &Verdict::Infected("Win.Trojan.Exemple".into()), 1)?;
     epistola_sync::save_draft(
         store,
         dir,

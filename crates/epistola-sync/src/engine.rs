@@ -16,6 +16,11 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 #[derive(Debug, Clone)]
 pub enum SyncEvent {
+    Antivirus(crate::Antivirus),
+    /// Les pièces jointes de ce message viennent d'être examinées.
+    Scanned(MessageId),
+    /// Virus trouvé dans ce message.
+    Threat(MessageId, String),
     State(AccountId, AccountState),
     /// La base a changé : relire ce qui est affiché.
     Changed,

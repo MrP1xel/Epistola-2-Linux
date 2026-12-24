@@ -1,5 +1,6 @@
 //! Synchronisation IMAP, envoi SMTP et trousseau.
 
+mod antivirus;
 mod engine;
 mod goa;
 mod imap;
@@ -8,6 +9,7 @@ mod outbox;
 mod secrets;
 mod smtp;
 
+pub use antivirus::{Antivirus, Definitions, Scanner, antivirus, scan_files, scan_message};
 pub use engine::{Engine, SyncEvent};
 pub use goa::{SystemAccount, system_accounts, system_accounts_blocking};
 pub use outbox::{discard_draft, queue_send, read_draft, reopen_scheduled, save_draft};

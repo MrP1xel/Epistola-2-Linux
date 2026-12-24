@@ -52,6 +52,7 @@ Le courrier est dans `~/.local/share/epistola2` et `~/.cache/epistola2`.
 - Recherche dans les messages téléchargés, avec un formulaire de filtres (expéditeur, dates, pièce jointe) ou au clavier : `from:claire has:attachment before:2026-12-01 -promo`. Les recherches utiles se gardent dans la colonne.
 - Rédaction mise en forme : police, taille, couleurs, listes, citations, liens, images dans le texte et pièces jointes. Brouillons enregistrés tout seuls, annulation d'envoi pendant 5 secondes, envoi programmé (Epistola doit être ouvert à l'heure dite).
 - Aperçu des images, des PDF et des textes joints sous le message, et « Tout enregistrer »
+- Antivirus : avec `clamav-daemon`, les pièces jointes sont analysées sur la machine à leur téléchargement, avant ouverture et avant envoi. Les fichiers infectés sont bloqués et réunis dans « Menaces ». Même sans lui, Epistola signale les doubles extensions, les faux types, les macros, le JavaScript des PDF et les archives chiffrées.
 - Dossiers et étiquettes : créer, renommer, supprimer, réordonner, masquer. Les doublons du type « Sent » et « Trash » rejoignent Envoyés et Corbeille.
 - Sélection multiple avec actions groupées, glisser-déposer vers un dossier ou une étiquette, tri et filtres de la liste
 - Logo de l'expéditeur dans la liste, pris sur son propre site. Un réglage permet de ne garder que ses initiales.
@@ -80,7 +81,7 @@ La synchronisation est testée sur un serveur Dovecot local. Elle n'a presque pa
 
 ```sh
 cargo test                                          # rapide, sans réseau
-cargo test -p epistola-sync -- --include-ignored    # demande dovecot-imapd
+cargo test -p epistola-sync -- --include-ignored    # demande dovecot-imapd et clamav-daemon
 ```
 
 Licence GPL-3.0 ou ultérieure. Les icônes de comptes viennent de Material Design Icons (voir `data/icons/LICENCES.md`).

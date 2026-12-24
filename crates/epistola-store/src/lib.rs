@@ -3,9 +3,11 @@
 mod actions;
 mod ingest;
 mod list;
+mod scans;
 
 pub use actions::{Action, PendingAction, PendingKind, Scheduled, Target, Undo};
 pub use ingest::{BodyUpdate, FlagUpdate, NewMessage};
+pub use scans::{Safety, Scan, Verdict};
 pub use list::{Counts, ListQuery, MessageDetail, MessageRow, Only, Sort, ThreadItem};
 
 use epistola_core::*;
@@ -36,6 +38,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_accounts_signatures.sql"),
     include_str!("../migrations/0004_authenticated.sql"),
     include_str!("../migrations/0005_folder_alias.sql"),
+    include_str!("../migrations/0006_scans.sql"),
 ];
 
 pub struct Store {

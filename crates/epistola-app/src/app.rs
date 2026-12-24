@@ -12,12 +12,12 @@ use epistola_core::compose::{Draft, Original, ReplyKind, format_addresses, reply
 use epistola_core::unsubscribe::{ONE_CLICK, Way};
 use epistola_core::*;
 use epistola_store::{Action, Counts, ListQuery, MessageDetail, Only, Sort, Store, Target, Undo, now};
-use epistola_sync::{Engine, Secrets, SyncEvent};
+use epistola_sync::{Antivirus, Definitions, Engine, Scanner, Secrets, SyncEvent};
 use relm4::adw::{self, prelude::*};
 use relm4::gtk::{self, gio, glib};
 use relm4::{Component, ComponentParts, ComponentSender, Sender};
-use std::cell::RefCell;
-use std::collections::HashMap;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -35,6 +35,8 @@ pub enum Act {
     Archive,
     Trash,
     Spam,
+    /// Pourriel, mais seulement parce qu'un fichier est infecté.
+    Quarantine,
     NotSpam,
     ToggleFlag,
     ToggleRead,
@@ -130,6 +132,15 @@ pub enum Msg {
     PickCategory,
     PickReminder,
     Preferences,
+    /// Réglages de l'antivirus.
+    Security,
+    /// Relit les réglages de l'antivirus et reprend l'analyse.
+    Rescan,
+    /// L'utilisateur accepte le risque pour ce fichier, une fois ; puis reprend le geste.
+    Cleared(MessageId, usize, Box<Msg>),
+    /// Message dont les fichiers joints ont été analysés avant l'envoi.
+    SendChecked { account: AccountId, draft: Box<Draft>, draft_id: Option<String>, at: Option<i64>, threats: Vec<(String, String)> },
+    ComposeAgain { account: AccountId, draft: Box<Draft>, draft_id: Option<String> },
     Shortcuts,
     Quit,
     AddAccount,
@@ -158,6 +169,12 @@ pub struct App {
     paths: Paths,
     secrets: Secrets,
     engine: Option<Engine>,
+    scanner: Option<Scanner>,
+    antivirus: Antivirus,
+    /// Fichiers que l'utilisateur accepte d'ouvrir malgré l'avertissement, une seule fois.
+    cleared: HashSet<(MessageId, usize)>,
+    /// Messages dont les fichiers sont analysés avant l'envoi.
+    checking: Rc<Cell<usize>>,
     accounts: Vec<Account>,
     states: HashMap<AccountId, AccountState>,
     last_sync: Option<i64>,
@@ -242,6 +259,12 @@ impl Component for App {
             }
         };
 
+        let scanner = (!init.demo).then(|| {
+            let (tx, rx) = relm4::channel::<SyncEvent>();
+            relm4::spawn_local(rx.forward(input.clone(), Msg::Sync));
+            init.store.reopen().map_err(Into::into).and_then(|store| Scanner::start(store, move |e| tx.emit(e)))
+        });
+        let scanner = scanner.and_then(|s| s.inspect_err(|e| tracing::error!("antivirus : {e}")).ok());
         let accounts = init.store.accounts().unwrap_or_default();
         let sort = setting("sort").and_then(|s| Sort::ALL.iter().find(|x| x.1 == s)).map_or(Sort::default(), |s| s.0);
         let logos = Logos::new(init.paths.cache.join("logos"), !init.demo && setting("logos").as_deref() != Some("off"), &input);
@@ -250,6 +273,10 @@ impl Component for App {
             paths: init.paths,
             secrets: init.secrets,
             engine,
+            scanner,
+            antivirus: if init.demo { Antivirus::Ready(Definitions { version: 1, date: Some(now()) }) } else { Antivirus::Unknown },
+            cleared: HashSet::new(),
+            checking: Rc::default(),
             account: account.filter(|a| accounts.iter().any(|x| x.id == *a)),
             states: if init.demo { accounts.iter().map(|a| (a.id, AccountState::Connected)).collect() } else { HashMap::new() },
             last_sync: init.demo.then(now),
@@ -274,11 +301,17 @@ impl Component for App {
         };
 
         let mut widgets = build(&root, &input, list_width, &app);
+        widgets.reader.antivirus = app.antivirus;
         actions(&root, &input);
         keys(&root, &input);
         let store = app.store.clone();
         let paned = widgets.paned.clone();
+        let (checking, quit) = (app.checking.clone(), input.clone());
         root.connect_close_request(move |w| {
+            if checking.get() > 0 {
+                quit.emit(Msg::Quit);
+                return glib::Propagation::Stop;
+            }
             let s = store.borrow();
             let (width, height) = w.default_size();
             // Des préférences de fenêtre perdues ne justifient pas d'empêcher la fermeture.
@@ -497,8 +530,11 @@ impl App {
                 }
             }
             Msg::OpenAttachment(id, part) => {
+                if !self.allowed(w, root, id, part, true, Msg::OpenAttachment(id, part))? {
+                    return Ok(());
+                }
                 let (name, data) = self.attachment(id, part)?;
-                if risky(&name) {
+                if danger::is_program(&name) {
                     self.toast(w, "Ce type de fichier peut exécuter un programme : enregistre-le si tu es sûr de sa source");
                     return Ok(());
                 }
@@ -514,6 +550,9 @@ impl App {
                 });
             }
             Msg::SaveAttachment(id, part) => {
+                if !self.allowed(w, root, id, part, false, Msg::SaveAttachment(id, part))? {
+                    return Ok(());
+                }
                 let (name, data) = self.attachment(id, part)?;
                 let s = self.sender.clone();
                 gtk::FileDialog::builder().title("Enregistrer la pièce jointe").initial_name(name).build().save(Some(root), gio::Cancellable::NONE, move |r| {
@@ -527,6 +566,21 @@ impl App {
             }
             Msg::SaveAll(id) => {
                 let parts: Vec<usize> = self.message(id)?.attachments.iter().filter(|a| !a.is_inline && a.mime_type != "text/calendar").map(|a| a.part).collect();
+                if let Some(part) = self.unscanned(id, &parts)? {
+                    self.scan_first(w, id, part, Msg::SaveAll(id));
+                    return Ok(());
+                }
+                let threats: Vec<usize> = self.store.borrow().safety(id)?.iter().filter(|s| s.threat().is_some()).map(|s| s.part).collect();
+                let (blocked, parts): (Vec<_>, Vec<_>) = parts.into_iter().partition(|p| threats.contains(p));
+                parts.iter().for_each(|p| {
+                    self.cleared.remove(&(id, *p));
+                });
+                if !blocked.is_empty() {
+                    self.toast(w, "Les fichiers infectés ne seront pas enregistrés");
+                }
+                if parts.is_empty() {
+                    return Ok(());
+                }
                 let all = parts.into_iter().map(|p| self.attachment(id, p)).collect::<Result<Vec<_>, _>>()?;
                 let s = self.sender.clone();
                 files::save_all(root, all, move |text| s.emit(Msg::Toast(text)));
@@ -616,11 +670,50 @@ impl App {
                     w.reader.clear_reply();
                 }
             }
-            Msg::Send { account, draft, draft_id, at } => {
+            Msg::Send { account, draft, draft_id, at } if !draft.attachments.is_empty() && !self.demo => {
+                let store = self.store.borrow().reopen()?;
+                let s = self.sender.clone();
+                self.checking.set(self.checking.get() + 1);
+                glib::spawn_future_local(async move {
+                    let files = draft.attachments.clone();
+                    let threats = gio::spawn_blocking(move || epistola_sync::scan_files(&store, &files)).await;
+                    // Un antivirus en panne n'empêche pas d'écrire : la pastille du fichier reste grise.
+                    let threats = threats.ok().and_then(Result::ok).unwrap_or_default();
+                    s.emit(Msg::SendChecked { account, draft, draft_id, at, threats });
+                });
+            }
+            Msg::SendChecked { account, draft, draft_id, at, threats } if !threats.is_empty() => {
+                self.checking.set(self.checking.get() - 1);
+                self.quitting = false;
+                let names = threats.iter().map(|(file, virus)| format!("« {file} » contient {virus}")).collect::<Vec<_>>().join("\n");
+                let (s, again) = (self.sender.clone(), Msg::ComposeAgain { account, draft: draft.clone(), draft_id: draft_id.clone() });
+                let d = adw::AlertDialog::new(Some("Fichier infecté, envoi arrêté"), Some(&format!("{names}\n\nRetire ce fichier avant d'envoyer le message.")));
+                d.add_responses(&[("send", "Envoyer quand même"), ("edit", "Modifier le message")]);
+                d.set_response_appearance("send", adw::ResponseAppearance::Destructive);
+                d.set_default_response(Some("edit"));
+                d.set_close_response("edit");
+                d.connect_response(None, move |_, r| {
+                    s.emit(if r == "send" {
+                        Msg::SendChecked { account, draft: draft.clone(), draft_id: draft_id.clone(), at, threats: Vec::new() }
+                    } else {
+                        again.clone()
+                    });
+                });
+                self.checking.set(self.checking.get() + 1);
+                root.set_visible(true);
+                d.present(Some(root));
+            }
+            Msg::Send { account, draft, draft_id, at } | Msg::SendChecked { account, draft, draft_id, at, .. } => {
+                self.checking.set(self.checking.get().saturating_sub(1));
                 if let Err(e) = self.send(w, account, (*draft).clone(), draft_id.clone(), at) {
                     // Le texte ne doit jamais être perdu : la fenêtre revient.
+                    self.quitting = false;
+                    root.set_visible(true);
                     self.compose(root, account, *draft, draft_id, From::Unsent)?;
                     return Err(e);
+                }
+                if self.quitting && self.checking.get() == 0 {
+                    self.sender.emit(Msg::Quit);
                 }
             }
             Msg::UndoSend { pending, account, draft, draft_id } => {
@@ -673,6 +766,11 @@ impl App {
             Msg::Refresh => {
                 self.refresh_queued = false;
                 self.refresh(w);
+            }
+            // Un message attend son analyse : on part juste après.
+            Msg::Quit if self.checking.get() > 0 => {
+                self.quitting = true;
+                root.set_visible(false);
             }
             Msg::Quit => {
                 // Passe par la fermeture pour garder la taille de la fenêtre.
@@ -760,10 +858,24 @@ impl App {
                     dialogs::snooze(root, &self.sender);
                 }
             }
-            Msg::Preferences => dialogs::preferences(root, &self.store, None, &self.sender),
+            Msg::Preferences => dialogs::preferences(root, &self.store, None, self.antivirus, &self.sender),
+            Msg::Security => dialogs::preferences(root, &self.store, Some("security"), self.antivirus, &self.sender),
+            Msg::Rescan => {
+                if let Some(s) = &self.scanner {
+                    s.wake();
+                }
+            }
+            Msg::Cleared(id, part, then) => {
+                self.cleared.insert((id, part));
+                self.sender.emit(*then);
+            }
+            Msg::ComposeAgain { account, draft, draft_id } => {
+                self.checking.set(self.checking.get() - 1);
+                self.compose(root, account, *draft, draft_id, From::Unsent)?;
+            }
             Msg::Signatures => {
                 root.present();
-                dialogs::preferences(root, &self.store, Some("signatures"), &self.sender);
+                dialogs::preferences(root, &self.store, Some("signatures"), self.antivirus, &self.sender);
             }
             Msg::AccountSettings(id) => {
                 let account = id.map(|id| self.store.borrow().account(id)).transpose()?;
@@ -975,6 +1087,7 @@ impl App {
             };
             let spoofed = m.row.authenticated == Some(false) || m.folder.role == Some(FolderRole::Spam);
             let logo = (!spoofed).then(|| self.logos.get(m.row.from.domain())).flatten();
+            w.reader.safety = self.store.borrow().safety(m.row.id)?;
             w.reader.show(&m, &thread, self.options, players, logo.as_ref(), self.body_error.as_deref());
         }
         Ok(())
@@ -987,6 +1100,60 @@ impl App {
                 None => self.sender.emit(Msg::Sync(SyncEvent::BodyFailed(m.row.id, "Synchronisation indisponible".into()))),
             }
         }
+    }
+
+    fn show_files(&mut self, w: &mut Widgets) -> Outcome {
+        if w.list.selected().len() <= 1 && let Some(m) = self.detail()?.filter(|m| m.body_state == "cached") {
+            w.reader.safety = self.store.borrow().safety(m.row.id)?;
+            w.reader.show_files(&m, self.options);
+        }
+        Ok(())
+    }
+
+    /// Première de ces pièces jointes que l'antivirus n'a pas encore vue.
+    fn unscanned(&self, id: MessageId, parts: &[usize]) -> Result<Option<usize>, epistola_sync::Error> {
+        let Antivirus::Ready(d) = self.antivirus else { return Ok(None) };
+        let safety = self.store.borrow().safety(id)?;
+        let fresh = |p: usize| safety.iter().find(|s| s.part == p).and_then(|s| s.scan.as_ref()).is_some_and(|s| s.signatures >= d.version);
+        Ok(parts.iter().copied().find(|p| !self.demo && !fresh(*p) && !self.cleared.contains(&(id, *p))))
+    }
+
+    /// Attend le verdict, puis reprend le geste. Sans réponse de l'antivirus, le geste continue.
+    fn scan_first(&self, w: &Widgets, id: MessageId, part: usize, then: Msg) {
+        self.toast(w, "Analyse du fichier avant de continuer…");
+        let s = self.sender.clone();
+        let store = self.store.borrow().reopen();
+        glib::spawn_future_local(async move {
+            let done = gio::spawn_blocking(move || epistola_sync::scan_message(&store?, id)).await;
+            if !matches!(done, Ok(Ok(()))) {
+                s.emit(Msg::Toast("L'antivirus ne répond pas, ce fichier n'est pas analysé".into()));
+            }
+            s.emit(Msg::Sync(SyncEvent::Scanned(id)));
+            // Une seule tentative : un verdict, ou l'accord donné ici, évite de tourner en rond.
+            s.emit(if matches!(done, Ok(Ok(()))) { then } else { Msg::Cleared(id, part, Box::new(then)) });
+        });
+    }
+
+    /// Vrai si le geste peut continuer. Sinon l'analyse est lancée, ou la question posée.
+    fn allowed(&mut self, w: &Widgets, root: &adw::ApplicationWindow, id: MessageId, part: usize, open: bool, then: Msg) -> Result<bool, epistola_sync::Error> {
+        if self.unscanned(id, &[part])?.is_some() {
+            self.scan_first(w, id, part, then);
+            return Ok(false);
+        }
+        let safety = self.store.borrow().safety(id)?.into_iter().find(|s| s.part == part).unwrap_or_default();
+        let accepted = self.cleared.remove(&(id, part));
+        let ask = |title: &str, body: &str, action: &str| {
+            dialogs::confirm(root, title, body, action, &self.sender, move || Msg::Cleared(id, part, Box::new(then.clone())));
+        };
+        if let Some(virus) = safety.threat().filter(|_| !accepted) {
+            ask("Ouvrir un fichier infecté ?", &format!("ClamAV y a reconnu {virus}. Continue seulement si tu es certain que c'est une fausse alerte."), "Ouvrir quand même");
+            return Ok(false);
+        }
+        if open && !accepted && !safety.warnings.is_empty() {
+            ask("Ouvrir ce fichier ?", &format!("{}.\n\nOuvre-le seulement si tu attendais ce fichier de cet expéditeur.", safety.warnings.join(".\n")), "Ouvrir");
+            return Ok(false);
+        }
+        Ok(true)
     }
 
     fn attachment(&self, id: MessageId, part: usize) -> Result<(String, Vec<u8>), epistola_sync::Error> {
@@ -1010,6 +1177,7 @@ impl App {
             Act::Archive => (Action::Move(Target::Archive), plural("Message archivé", "messages archivés")),
             Act::Trash => (Action::Move(Target::Trash), plural("Message mis à la corbeille", "messages mis à la corbeille")),
             Act::Spam => (Action::Move(Target::Spam), plural("Message classé en Pourriel", "messages classés en Pourriel")),
+            Act::Quarantine => (Action::Move(Target::Spam), plural("Message mis en quarantaine", "messages mis en quarantaine")),
             Act::NotSpam => (Action::Move(Target::Inbox), plural("Message remis en réception", "messages remis en réception")),
             Act::MoveTo(f) => (Action::Move(Target::Folder(f)), plural("Message déplacé", "messages déplacés")),
             Act::Snooze(t) => (
@@ -1248,6 +1416,7 @@ impl App {
                 self.queue_refresh();
             }
             SyncEvent::BodyReady(id) => {
+                self.sender.emit(Msg::Rescan);
                 if self.open == Some(id) {
                     self.show_open(w)?;
                 }
@@ -1258,6 +1427,22 @@ impl App {
                     self.body_error = Some(e);
                     self.show_open(w)?;
                 }
+            }
+            SyncEvent::Antivirus(state) => {
+                if std::mem::replace(&mut self.antivirus, state) != state {
+                    w.reader.antivirus = state;
+                    self.show_files(w)?;
+                }
+            }
+            SyncEvent::Scanned(id) => {
+                if self.open == Some(id) {
+                    self.show_files(w)?;
+                }
+            }
+            SyncEvent::Threat(id, name) => {
+                let from = self.store.borrow().message(id)?.row.from;
+                self.toast(w, &format!("Menace détectée dans un mail de {} : {name}", from.display()));
+                self.queue_refresh();
             }
             SyncEvent::ActionFailed(e) => self.toast(w, &e),
         }
@@ -1403,11 +1588,6 @@ async fn one_click(url: &str) -> Result<(), String> {
         200..=299 => Ok(()),
         n => Err(format!("erreur {n}")),
     }
-}
-
-fn risky(name: &str) -> bool {
-    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
-    ["sh", "desktop", "exe", "msi", "bat", "cmd", "com", "scr", "js", "vbs", "jar", "appimage", "run", "py", "pl", "ps1", "lnk", "deb", "rpm", "flatpakref", "html", "htm", "svg"].contains(&ext.as_str())
 }
 
 // --- Construction de la fenêtre ---------------------------------------------

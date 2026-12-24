@@ -7,7 +7,8 @@ use epistola_core::compose::{ReplyKind, format_addresses};
 use epistola_core::html::{RenderOptions, render};
 use epistola_core::media::{self, Media};
 use epistola_core::{FolderRole, ics, mime, text, unsubscribe};
-use epistola_store::{MessageDetail, ThreadItem};
+use epistola_store::{Safety, Verdict, MessageDetail, ThreadItem};
+use epistola_sync::Antivirus;
 use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 use relm4::{Sender, adw};
 use std::collections::HashMap;
@@ -41,6 +42,9 @@ pub struct Reader {
     playing: Option<(i64, bool, Vec<Media>)>,
     tail: gtk::Box,
     web: Option<(webkit6::WebView, webkit6::NetworkSession)>,
+    /// Verdicts du message affiché, et état de l'antivirus.
+    pub safety: Vec<Safety>,
+    pub antivirus: Antivirus,
     sender: Sender<Msg>,
 }
 
@@ -78,7 +82,7 @@ impl Reader {
         content.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&page).build());
         content.append(&reply_bar);
         root.add_named(&content, Some("message"));
-        Self { root, content, many, reply, reply_bar, head, middle, media, playing: None, tail, web: None, sender: sender.clone() }
+        Self { root, content, many, reply, reply_bar, head, middle, media, playing: None, tail, web: None, safety: Vec::new(), antivirus: Antivirus::Unknown, sender: sender.clone() }
     }
 
     /// Retire les lecteurs : le son s'arrête avec eux.
@@ -271,8 +275,22 @@ impl Reader {
         };
         self.show_media(m.row.id, found, players == Some(true));
 
+        self.show_files(m, o);
+        let can_reply = !spam && !matches!(m.folder.role, Some(FolderRole::Drafts | FolderRole::Trash));
+        self.reply_bar.set_visible(can_reply);
+        let target = if m.folder.role == Some(FolderRole::Sent) { m.row.to.first().unwrap_or(&m.row.from) } else { &m.row.from };
+        self.reply.set_placeholder_text(Some(&format!("Répondre à {}…", target.display())));
+    }
+
+    /// Pièces jointes et invitation, rafraîchies seules quand l'antivirus a fini.
+    pub fn show_files(&self, m: &MessageDetail, o: Options) {
+        clear(&self.tail);
+        let (now, s) = (epistola_store::now(), &self.sender);
+        let spam = m.folder.role == Some(FolderRole::Spam);
         // --- Pièces jointes et invitation
-        let files: Vec<_> = m.attachments.iter().filter(|a| !a.is_inline && a.mime_type != "text/calendar").collect();
+        let infected = |part| self.safety.iter().any(|x| x.part == part && x.threat().is_some());
+        // Une image du texte devient visible ici si elle est infectée.
+        let files: Vec<_> = m.attachments.iter().filter(|a| (!a.is_inline && a.mime_type != "text/calendar") || infected(a.part)).collect();
         if !files.is_empty() {
             let raw = m.eml_path.as_ref().and_then(|p| std::fs::read(p).ok());
             let bytes = |part| raw.as_ref().and_then(|r| mime::attachment_bytes(r, part));
@@ -287,11 +305,11 @@ impl Reader {
             }
             let flow = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).column_spacing(16).row_spacing(10).homogeneous(true).min_children_per_line(1).max_children_per_line(2).build();
             for a in &files {
-                flow.append(&self.file(a, m.row.id, raw.is_some(), o.preview == Some(a.part)));
+                flow.append(&self.file(a, m.row.id, raw.is_some() && !infected(a.part), o.preview == Some(a.part), spam));
             }
             self.tail.append(&flow);
             // Les photos se voient tout de suite, sauf dans le Pourriel.
-            let photos: Vec<_> = files.iter().filter(|a| files::kind(a) == Some(files::Kind::Image) && !spam).take(6).collect();
+            let photos: Vec<_> = files.iter().filter(|a| files::kind(a) == Some(files::Kind::Image) && !spam && !infected(a.part)).take(6).collect();
             if !photos.is_empty() && o.preview.is_none() {
                 let row = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).column_spacing(10).row_spacing(10).max_children_per_line(6).min_children_per_line(photos.len().min(3) as u32).halign(gtk::Align::Start).build();
                 for a in photos {
@@ -304,7 +322,7 @@ impl Reader {
                 }
                 self.tail.append(&row);
             }
-            if let Some(a) = files.iter().find(|a| o.preview == Some(a.part))
+            if let Some(a) = files.iter().find(|a| o.preview == Some(a.part) && !infected(a.part))
                 && let (Some(k), Some(data)) = (files::kind(a), bytes(a.part)) {
                     let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).css_classes(["ep-card"]).build();
                     let line = gtk::Box::builder().spacing(8).build();
@@ -328,10 +346,6 @@ impl Reader {
                 ]));
             }
         }
-        let can_reply = !spam && !matches!(m.folder.role, Some(FolderRole::Drafts | FolderRole::Trash));
-        self.reply_bar.set_visible(can_reply);
-        let target = if m.folder.role == Some(FolderRole::Sent) { m.row.to.first().unwrap_or(&m.row.from) } else { &m.row.from };
-        self.reply.set_placeholder_text(Some(&format!("Répondre à {}…", target.display())));
     }
 
     fn menu(&self, m: &MessageDetail, o: Options) -> gtk::MenuButton {
@@ -349,7 +363,7 @@ impl Reader {
         gtk::MenuButton::builder().icon_name("view-more-symbolic").menu_model(&menu).css_classes(["ep-icon"]).valign(gtk::Align::Center).tooltip_text("Autres actions").build()
     }
 
-    fn file(&self, a: &epistola_core::Attachment, id: i64, here: bool, open: bool) -> gtk::Box {
+    fn file(&self, a: &epistola_core::Attachment, id: i64, here: bool, open: bool, spam: bool) -> gtk::Box {
         let kind = match a.mime_type.as_str() {
             "application/pdf" => "PDF",
             t if t.starts_with("image/") => "Image",
@@ -359,7 +373,7 @@ impl Reader {
             "message/rfc822" => "Message",
             _ => "Fichier",
         };
-        let row = gtk::Box::builder().css_classes(["ep-file"]).spacing(14).build();
+        let row = gtk::Box::builder().spacing(14).build();
         row.append(&gtk::CenterBox::builder().css_classes(["icon"]).center_widget(&gtk::Image::from_icon_name("x-office-document-symbolic")).build());
         let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).valign(gtk::Align::Center).hexpand(true).build();
         let name = gtk::Label::builder().label(&a.filename).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).css_classes(["name"]).tooltip_text(&a.filename).build();
@@ -370,9 +384,73 @@ impl Reader {
         if here && files::kind(a).is_some() {
             row.append(&icon_button("epistola-eye-symbolic", if open { "Fermer l'aperçu" } else { "Aperçu" }, &self.sender, move || Msg::Preview(part)));
         }
-        row.append(&icon_button("document-open-symbolic", "Ouvrir", &self.sender, move || Msg::OpenAttachment(id, part)));
-        row.append(&icon_button("document-save-symbolic", "Enregistrer sous…", &self.sender, move || Msg::SaveAttachment(id, part)));
-        row
+        let safety = self.safety.iter().find(|x| x.part == part);
+        let threat = safety.and_then(Safety::threat);
+        if threat.is_none() {
+            row.append(&icon_button("document-open-symbolic", "Ouvrir", &self.sender, move || Msg::OpenAttachment(id, part)));
+            row.append(&icon_button("document-save-symbolic", "Enregistrer sous…", &self.sender, move || Msg::SaveAttachment(id, part)));
+        }
+        let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["ep-file"]).spacing(9).valign(gtk::Align::Start).build();
+        card.append(&row);
+        card.append(&self.badge(safety));
+        for w in safety.iter().flat_map(|x| &x.warnings) {
+            let l = label(w, &["ep-warning"]);
+            l.set_wrap(true);
+            card.append(&l);
+        }
+        if threat.is_some() {
+            card.add_css_class("threat");
+            let actions = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).build();
+            if spam {
+                let l = label("En quarantaine dans le Pourriel. Le fichier reste bloqué.", &["meta"]);
+                l.set_wrap(true);
+                actions.append(&l);
+            } else {
+                actions.append(&link_button("Mettre en quarantaine", &self.sender, || Msg::Act(Act::Quarantine)));
+            }
+            actions.append(&link_button("Supprimer le message", &self.sender, || Msg::Act(Act::Trash)));
+            let anyway = link_button("Ouvrir quand même…", &self.sender, move || Msg::OpenAttachment(id, part));
+            anyway.add_css_class("quiet");
+            actions.append(&anyway);
+            let mut child = actions.first_child();
+            while let Some(c) = child {
+                c.set_halign(gtk::Align::Start);
+                child = c.next_sibling();
+            }
+            card.append(&actions);
+        }
+        card
+    }
+
+    /// Pastille d'état. « Aucun virus connu » n'est jamais présenté comme une garantie.
+    fn badge(&self, safety: Option<&Safety>) -> gtk::Widget {
+        let day = |t: i64| chrono::DateTime::from_timestamp(t, 0).map(|d| d.with_timezone(&chrono::Local).format("%d/%m/%Y").to_string()).unwrap_or_default();
+        let scan = safety.and_then(|x| x.scan.as_ref());
+        let (class, icon, text, tip) = match (scan.map(|x| &x.verdict), self.antivirus) {
+            (Some(Verdict::Infected(name)), _) => ("threat", "epistola-threat-symbolic", format!("Menace détectée : {name}"), "Ouverture et enregistrement bloqués".to_owned()),
+            (Some(Verdict::Clean), _) => {
+                let tip = format!("Analysé par ClamAV le {}. Un virus très récent peut lui échapper.", day(scan.map_or(0, |x| x.at)));
+                ("safe", "epistola-safe-symbolic", "Analysé, aucun virus connu".to_owned(), tip)
+            }
+            (Some(Verdict::Skipped(why)), _) => ("unknown", "epistola-unscanned-symbolic", format!("Non analysé : {why}"), String::new()),
+            (None, Antivirus::Ready(_) | Antivirus::Unknown) => ("unknown", "epistola-unscanned-symbolic", "Analyse en cours…".to_owned(), String::new()),
+            (None, _) => ("unknown", "epistola-unscanned-symbolic", "Non analysé".to_owned(), "Voir les réglages de l'antivirus".to_owned()),
+        };
+        let line = gtk::Box::builder().spacing(5).build();
+        line.append(&gtk::Image::builder().icon_name(icon).pixel_size(13).build());
+        line.append(&ellipsis(&text, &[]));
+        // Sans antivirus, la pastille mène au réglage qui explique comment l'installer.
+        let pill: gtk::Widget = if scan.is_none() && matches!(self.antivirus, Antivirus::Off | Antivirus::Missing | Antivirus::Stopped) {
+            let b = gtk::Button::builder().child(&line).build();
+            on_click(&b, &self.sender, || Msg::Security);
+            b.upcast()
+        } else {
+            line.upcast()
+        };
+        pill.set_css_classes(&["ep-safety", class]);
+        pill.set_halign(gtk::Align::Start);
+        pill.set_tooltip_text(Some(&tip).filter(|t| !t.is_empty()).map(|t| t.as_str()));
+        pill
     }
 
     fn show_text(&self, body: &str) {

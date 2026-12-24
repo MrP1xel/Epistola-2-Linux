@@ -496,6 +496,12 @@ fn build_row(d: &Item, sender: &Sender<Msg>, selection: &gtk::MultiSelection, it
         texts.append(&s);
     }
     let category = r.category.filter(|c| *c != Category::Primary);
+    if r.infected {
+        let pill = gtk::Box::builder().css_classes(["ep-safety", "threat"]).spacing(5).halign(gtk::Align::Start).build();
+        pill.append(&gtk::Image::builder().icon_name("epistola-threat-symbolic").pixel_size(13).build());
+        pill.append(&label("Menace détectée", &[]));
+        texts.append(&pill);
+    }
     if (!d.hints.is_empty() && r.parcel.is_none()) || category.is_some() {
         let pills = gtk::Box::builder().spacing(5).margin_top(1).build();
         if r.parcel.is_none() {
