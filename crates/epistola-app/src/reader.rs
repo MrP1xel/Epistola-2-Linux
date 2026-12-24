@@ -1,11 +1,12 @@
 //! Panneau de lecture. Le HTML passe par une vue web verrouillée.
 
 use crate::app::{Act, Msg};
+use crate::files;
 use crate::widgets::*;
 use epistola_core::compose::{ReplyKind, format_addresses};
 use epistola_core::html::{RenderOptions, render};
 use epistola_core::media::{self, Media};
-use epistola_core::{FolderRole, ics, mime, text};
+use epistola_core::{FolderRole, ics, mime, text, unsubscribe};
 use epistola_store::{MessageDetail, ThreadItem};
 use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 use relm4::{Sender, adw};
@@ -21,6 +22,10 @@ pub struct Options {
     pub thread_open: bool,
     pub details: bool,
     pub hide_invitation: bool,
+    /// Pièce jointe ouverte sous le message.
+    pub preview: Option<usize>,
+    /// Date de la désinscription déjà demandée à cet expéditeur.
+    pub unsubscribed: Option<i64>,
 }
 
 pub struct Reader {
@@ -67,7 +72,7 @@ impl Reader {
         reply_bar.append(&send);
         // Tout défile ensemble ; seule la réponse rapide reste en place.
         let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        for w in [&head, &middle, &media, &tail] {
+        for w in [&head, &middle, &tail, &media] {
             page.append(w);
         }
         content.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&page).build());
@@ -182,6 +187,25 @@ impl Reader {
         }
         self.head.append(&gtk::Box::builder().css_classes(["ep-rule"]).build());
 
+        let received = !matches!(m.folder.role, Some(FolderRole::Sent | FolderRole::Drafts | FolderRole::Spam | FolderRole::Trash));
+        let way = unsubscribe_way(m).filter(|_| received);
+        if let Some(c) = m.row.category.filter(|_| received) {
+            let line = gtk::Box::builder().css_classes(["ep-why"]).spacing(4).build();
+            let why = m.row.reason.as_deref().map_or(String::new(), |r| format!(" · {r}"));
+            line.append(&ellipsis(&format!("Classé dans {}{why}", c.label()), &["meta"]));
+            line.append(&link_button("Changer", s, || Msg::PickCategory));
+            line.append(&gtk::Box::builder().hexpand(true).build());
+            if let Some(t) = o.unsubscribed {
+                line.append(&label(&format!("Désinscription demandée {}", text::full_time(t, now)), &["meta"]));
+            } else if way.is_some() {
+                let b = gtk::Button::builder().css_classes(["ep-pill"]).valign(gtk::Align::Center).build();
+                b.set_child(Some(&adw::ButtonContent::builder().icon_name("epistola-unsubscribe-symbolic").label("Se désinscrire").build()));
+                on_click(&b, s, || Msg::Unsubscribe);
+                line.append(&b);
+            }
+            self.head.append(&line);
+        }
+
         if spam {
             let reason = "Ce message est dans le Pourriel. Les images distantes sont bloquées, méfie-toi de ses liens.";
             self.head.append(&banner(reason, &[
@@ -250,11 +274,49 @@ impl Reader {
         // --- Pièces jointes et invitation
         let files: Vec<_> = m.attachments.iter().filter(|a| !a.is_inline && a.mime_type != "text/calendar").collect();
         if !files.is_empty() {
+            let raw = m.eml_path.as_ref().and_then(|p| std::fs::read(p).ok());
+            let bytes = |part| raw.as_ref().and_then(|r| mime::attachment_bytes(r, part));
+            if files.len() > 1 && raw.is_some() {
+                let line = gtk::Box::builder().spacing(8).build();
+                let count = label(&format!("{} pièces jointes", files.len()), &["meta"]);
+                count.set_hexpand(true);
+                line.append(&count);
+                let id = m.row.id;
+                line.append(&link_button("Tout enregistrer", s, move || Msg::SaveAll(id)));
+                self.tail.append(&line);
+            }
             let flow = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).column_spacing(16).row_spacing(10).homogeneous(true).min_children_per_line(1).max_children_per_line(2).build();
             for a in &files {
-                flow.append(&self.file(a, m.row.id));
+                flow.append(&self.file(a, m.row.id, raw.is_some(), o.preview == Some(a.part)));
             }
             self.tail.append(&flow);
+            // Les photos se voient tout de suite, sauf dans le Pourriel.
+            let photos: Vec<_> = files.iter().filter(|a| files::kind(a) == Some(files::Kind::Image) && !spam).take(6).collect();
+            if !photos.is_empty() && o.preview.is_none() {
+                let row = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).column_spacing(10).row_spacing(10).max_children_per_line(6).min_children_per_line(photos.len().min(3) as u32).halign(gtk::Align::Start).build();
+                for a in photos {
+                    if let Some(p) = bytes(a.part).and_then(|b| files::thumbnail(&b)) {
+                        let part = a.part;
+                        let b = gtk::Button::builder().child(&p).css_classes(["ep-thumb"]).tooltip_text(&a.filename).build();
+                        on_click(&b, s, move || Msg::Preview(part));
+                        row.append(&b);
+                    }
+                }
+                self.tail.append(&row);
+            }
+            if let Some(a) = files.iter().find(|a| o.preview == Some(a.part))
+                && let (Some(k), Some(data)) = (files::kind(a), bytes(a.part)) {
+                    let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).css_classes(["ep-card"]).build();
+                    let line = gtk::Box::builder().spacing(8).build();
+                    let name = ellipsis(&a.filename, &["ep-sender"]);
+                    name.set_hexpand(true);
+                    line.append(&name);
+                    let part = a.part;
+                    line.append(&link_button("Fermer l'aperçu", s, move || Msg::Preview(part)));
+                    card.append(&line);
+                    card.append(&files::preview(k, &data));
+                    self.tail.append(&card);
+                }
         }
         if let Some(event) = m.attachments.iter().find(|a| matches!(a.mime_type.as_str(), "text/calendar" | "application/ics")).filter(|_| !o.hide_invitation) {
             let bytes = m.eml_path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|raw| mime::attachment_bytes(&raw, event.part));
@@ -287,7 +349,7 @@ impl Reader {
         gtk::MenuButton::builder().icon_name("view-more-symbolic").menu_model(&menu).css_classes(["ep-icon"]).valign(gtk::Align::Center).tooltip_text("Autres actions").build()
     }
 
-    fn file(&self, a: &epistola_core::Attachment, id: i64) -> gtk::Box {
+    fn file(&self, a: &epistola_core::Attachment, id: i64, here: bool, open: bool) -> gtk::Box {
         let kind = match a.mime_type.as_str() {
             "application/pdf" => "PDF",
             t if t.starts_with("image/") => "Image",
@@ -305,6 +367,9 @@ impl Reader {
         texts.append(&label(&format!("{kind} · {}", text::human_size(a.size)), &["meta"]));
         row.append(&texts);
         let part = a.part;
+        if here && files::kind(a).is_some() {
+            row.append(&icon_button("epistola-eye-symbolic", if open { "Fermer l'aperçu" } else { "Aperçu" }, &self.sender, move || Msg::Preview(part)));
+        }
         row.append(&icon_button("document-open-symbolic", "Ouvrir", &self.sender, move || Msg::OpenAttachment(id, part)));
         row.append(&icon_button("document-save-symbolic", "Enregistrer sous…", &self.sender, move || Msg::SaveAttachment(id, part)));
         row
@@ -362,6 +427,13 @@ impl Reader {
     pub fn grab(&self) {
         self.content.child_focus(gtk::DirectionType::TabForward);
     }
+}
+
+/// Moyen de quitter la liste. Rien pour un expéditeur que le serveur dit usurpé.
+pub fn unsubscribe_way(m: &MessageDetail) -> Option<unsubscribe::Way> {
+    let header = m.list_unsubscribe.as_deref().filter(|_| m.row.authenticated != Some(false))?;
+    let one_click = m.eml_path.as_ref().and_then(|p| std::fs::read(p).ok()).is_some_and(|raw| unsubscribe::announces_one_click(&raw));
+    unsubscribe::parse(header, one_click)
 }
 
 /// Actions communes au menu ⋮ et au clic droit.

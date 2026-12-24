@@ -65,6 +65,8 @@ pub struct RemoteFolder {
     pub path: String,
     pub name: String,
     pub role: Option<FolderRole>,
+    /// Rôle déjà tenu par un autre dossier, d'après le nom.
+    pub alias: Option<FolderRole>,
 }
 
 pub struct Connection {
@@ -170,6 +172,51 @@ impl Connection {
         let _ = timed(5, self.session.logout()).await;
     }
 
+    /// Chemin sur le serveur du dossier affiché sous ce nom.
+    async fn path_for(&mut self, name: &str) -> Result<String> {
+        let names: Vec<_> = timed(60, async { self.session.list(Some(""), Some("*")).await?.try_collect::<Vec<_>>().await }).await?;
+        let delimiter = names.iter().find_map(|n| n.delimiter()).unwrap_or("/");
+        // Certains serveurs rangent tout sous la réception.
+        let root = format!("INBOX{delimiter}");
+        let others: Vec<_> = names.iter().map(|n| n.name()).filter(|n| !n.eq_ignore_ascii_case("INBOX")).collect();
+        let prefix = if !others.is_empty() && others.iter().all(|n| n.starts_with(&root)) { root } else { String::new() };
+        let parts: Vec<&str> = name.split(" / ").map(str::trim).filter(|p| !p.is_empty()).collect();
+        if parts.is_empty() || name.chars().any(char::is_control) {
+            return Err(Error::Refused("Ce nom de dossier n'est pas valable".into()));
+        }
+        Ok(format!("{prefix}{}", mutf7::encode(&parts.join(delimiter))))
+    }
+
+    /// Nouveau dossier demandé par l'utilisateur : ici, un refus doit se voir.
+    pub async fn create_folder(&mut self, name: &str) -> Result<()> {
+        let path = self.path_for(name).await?;
+        timed(30, self.session.create(&path)).await?;
+        let _ = timed(30, self.session.subscribe(&path)).await;
+        Ok(())
+    }
+
+    /// Renvoie le nouveau chemin.
+    pub async fn rename_folder(&mut self, path: &str, name: &str) -> Result<String> {
+        let to = self.path_for(name).await?;
+        self.leave().await?;
+        timed(60, self.session.rename(path, &to)).await?;
+        let _ = timed(30, self.session.unsubscribe(path)).await;
+        let _ = timed(30, self.session.subscribe(&to)).await;
+        Ok(to)
+    }
+
+    pub async fn delete_folder(&mut self, path: &str) -> Result<()> {
+        self.leave().await?;
+        timed(60, self.session.delete(path)).await?;
+        let _ = timed(30, self.session.unsubscribe(path)).await;
+        Ok(())
+    }
+
+    /// Un dossier ouvert ne se renomme pas partout.
+    async fn leave(&mut self) -> Result<()> {
+        self.select("INBOX").await.map(|_| ())
+    }
+
     pub async fn folders(&mut self) -> Result<Vec<RemoteFolder>> {
         let names: Vec<_> = timed(60, async { self.session.list(Some(""), Some("*")).await?.try_collect::<Vec<_>>().await }).await?;
         let mut out: Vec<RemoteFolder> = Vec::new();
@@ -198,7 +245,7 @@ impl Connection {
                     _ => None,
                 })
             };
-            out.push(RemoteFolder { path: n.name().to_owned(), name: short, role });
+            out.push(RemoteFolder { path: n.name().to_owned(), name: short, role, alias: None });
         }
         // Repli par nom, seulement pour les rôles que le serveur n'a pas annoncés.
         for i in 0..out.len() {
@@ -206,6 +253,9 @@ impl Connection {
                 let guess = role_by_name(&out[i].name);
                 if guess.is_some() && !out.iter().any(|f| f.role == guess) {
                     out[i].role = guess;
+                } else if guess != Some(FolderRole::Drafts) {
+                    // « Sent » à côté d'« Éléments envoyés » : un seul des deux s'affiche.
+                    out[i].alias = guess;
                 }
             }
         }
@@ -332,12 +382,13 @@ impl Connection {
     }
 
     /// Le dossier du message doit être sélectionné, comme pour toutes les opérations qui suivent.
-    pub async fn move_to(&mut self, uid: u32, path: &str) -> Result<()> {
+    pub async fn move_to(&mut self, uids: &[u32], path: &str) -> Result<()> {
+        let set = uid_set(uids);
         if self.can_move {
-            return timed(60, self.session.uid_mv(uid.to_string(), path)).await;
+            return timed(60, self.session.uid_mv(&set, path)).await;
         }
-        timed(60, self.session.uid_copy(uid.to_string(), path)).await?;
-        self.delete(&[uid]).await
+        timed(60, self.session.uid_copy(&set, path)).await?;
+        self.delete(uids).await
     }
 
     pub async fn store(&mut self, uid: u32, query: &str) -> Result<()> {

@@ -172,3 +172,13 @@
 .ep-list > row:selected .ep-check { background: @ep_wax; }
 .ep-list > row:selected .ep-check check { background: #fff; border-color: #fff; color: #b3302a; }
 .ep-select { padding: 0 8px; font-size: 13px; font-weight: 500; }
+/* Classement, désinscription et pièces jointes */
+.ep-why { padding: 8px 0 0 0; }
+.ep-pill { background: @ep_card; border: 1px solid @ep_line; border-radius: 999px; padding: 4px 14px; font-weight: 600; font-size: 13px; min-height: 0; color: @ep_link; }
+.ep-pill:hover { background: @ep_hover; }
+.ep-thumb { background: none; box-shadow: none; border: 1px solid @ep_line; border-radius: 10px; padding: 4px; }
+.ep-thumb:hover { background: @ep_hover; }
+.ep-error { color: @ep_link; font-size: 13px; }
+.ep-labels-head .ep-icon { min-width: 28px; min-height: 28px; }
+.ep-scheduled { margin-bottom: 6px; }
+.ep-menu button { padding: 6px 12px; font-weight: normal; }

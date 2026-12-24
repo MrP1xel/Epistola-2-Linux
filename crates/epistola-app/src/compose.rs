@@ -133,7 +133,10 @@ fn build(c: &Rc<Compose>) {
     let send = gtk::Button::builder().label("Envoyer").css_classes(["ep-send"]).tooltip_text("Ctrl+Entrée").build();
     let attach = gtk::Button::builder().icon_name("mail-attachment-symbolic").tooltip_text("Joindre des fichiers").build();
     let discard = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Supprimer ce brouillon").build();
+    let later = gtk::Button::builder().icon_name("epistola-scheduled-symbolic").tooltip_text("Programmer l'envoi").build();
+    later.update_property(&[gtk::accessible::Property::Label("Programmer l'envoi")]);
     header.pack_end(&send);
+    header.pack_end(&later);
     header.pack_end(&attach);
     header.pack_start(&discard);
 
@@ -199,8 +202,18 @@ fn build(c: &Rc<Compose>) {
     let w = Rc::downgrade(c);
     send.connect_clicked(move |_| {
         if let Some(c) = w.upgrade() {
-            c.with_text(Compose::send);
+            c.with_text(|c| c.send(None));
         }
+    });
+    let w = Rc::downgrade(c);
+    later.connect_clicked(move |_| {
+        let Some(c) = w.upgrade() else { return };
+        let w = w.clone();
+        crate::dialogs::pick_time(&c.window, "Programmer l'envoi", "Envoyer à cette date", crate::later::moments(), move |t| {
+            if let Some(c) = w.upgrade() {
+                c.with_text(move |c| c.send(Some(t)));
+            }
+        });
     });
     let w = Rc::downgrade(c);
     discard.connect_clicked(move |_| {
@@ -241,7 +254,7 @@ fn build(c: &Rc<Compose>) {
         let Some(c) = w.upgrade() else { return glib::Propagation::Proceed };
         let ctrl = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
         match key {
-            gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter if ctrl => c.with_text(Compose::send),
+            gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter if ctrl => c.with_text(|c| c.send(None)),
             gtk::gdk::Key::w if ctrl => c.window.close(),
             // L'éditeur garderait ce raccourci pour lui.
             gtk::gdk::Key::q if ctrl => c.sender.emit(Msg::Quit),
@@ -334,7 +347,8 @@ impl Compose {
         self.toasts.add_toast(adw::Toast::builder().title(glib::markup_escape_text(text)).build());
     }
 
-    fn send(self: &Rc<Self>) {
+    /// `at` : heure d'un envoi programmé.
+    fn send(self: &Rc<Self>, at: Option<i64>) {
         if self.done.get() {
             return;
         }
@@ -355,7 +369,7 @@ impl Compose {
             None
         };
         self.done.set(true);
-        self.sender.emit(Msg::Send { account, draft: Box::new(draft), draft_id });
+        self.sender.emit(Msg::Send { account, draft: Box::new(draft), draft_id, at });
         self.window.close();
     }
 

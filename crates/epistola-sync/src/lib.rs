@@ -10,7 +10,7 @@ mod smtp;
 
 pub use engine::{Engine, SyncEvent};
 pub use goa::{SystemAccount, system_accounts, system_accounts_blocking};
-pub use outbox::{discard_draft, queue_send, read_draft, save_draft};
+pub use outbox::{discard_draft, queue_send, read_draft, reopen_scheduled, save_draft};
 pub use secrets::{Access, Login, Secret, Secrets};
 
 use epistola_core::Account;

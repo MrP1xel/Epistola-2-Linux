@@ -50,7 +50,7 @@ impl Store {
     /// Enregistre un lot d'un même dossier. Renvoie les messages réellement nouveaux.
     pub fn ingest(&mut self, account: AccountId, folder: FolderId, batch: &[NewMessage]) -> Result<Vec<MessageId>> {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let role: Option<String> = tx.query_row("SELECT role FROM folders WHERE id = ?1", [folder], |r| r.get(0))?;
+        let role: Option<String> = tx.query_row("SELECT COALESCE(role, alias) FROM folders WHERE id = ?1", [folder], |r| r.get(0))?;
         let mut added = Vec::new();
         for m in batch {
             if let Some(id) = ingest_one(&tx, account, folder, role.as_deref(), m)? {

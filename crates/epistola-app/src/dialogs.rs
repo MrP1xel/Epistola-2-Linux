@@ -72,11 +72,35 @@ pub fn choose(parent: &impl IsA<gtk::Widget>, title: &str, items: Vec<(String, M
     search.grab_focus();
 }
 
-pub fn classify(parent: &impl IsA<gtk::Widget>, sender: &Sender<Msg>) {
-    let mut items: Vec<(String, Msg)> = Category::ALL.iter().map(|&c| (c.label().to_owned(), Msg::Act(Act::Classify(c, None)))).collect();
-    items.push(("Transactions, boîte Colis".into(), Msg::Act(Act::Classify(Category::Transactions, Some(SmartMailbox::Parcels)))));
-    items.push(("Transactions, boîte Factures".into(), Msg::Act(Act::Classify(Category::Transactions, Some(SmartMailbox::Invoices)))));
-    choose(parent, "Classer en…", items, None, sender);
+/// `from` : expéditeur dont Epistola peut retenir le classement.
+pub fn classify(parent: &impl IsA<gtk::Widget>, from: Option<String>, sender: &Sender<Msg>) {
+    let dialog = adw::Dialog::builder().title("Classer en…").content_width(400).build();
+    let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(16).margin_start(16).margin_end(16).margin_bottom(16).build();
+    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
+    let always = adw::SwitchRow::builder().title("S'en souvenir").build();
+    let known = [("Transactions, boîte Colis", Category::Transactions, Some(SmartMailbox::Parcels)), ("Transactions, boîte Factures", Category::Transactions, Some(SmartMailbox::Invoices))];
+    for (name, category, mailbox) in Category::ALL.iter().map(|&c| (c.label(), c, None)).chain(known) {
+        let row = adw::ActionRow::builder().title(name).activatable(true).build();
+        let (s, d, a) = (sender.clone(), dialog.downgrade(), always.clone());
+        row.connect_activated(move |_| {
+            s.emit(Msg::Act(Act::Classify(category, mailbox, a.is_active())));
+            if let Some(d) = d.upgrade() {
+                d.close();
+            }
+        });
+        list.append(&row);
+    }
+    if let Some(from) = from {
+        always.set_subtitle(&glib::markup_escape_text(&format!("Classer de la même façon tous les mails de {from}")));
+        let group = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
+        group.append(&always);
+        content.append(&group);
+    }
+    content.append(&list);
+    let view = adw::ToolbarView::builder().content(&content).build();
+    view.add_top_bar(&adw::HeaderBar::new());
+    dialog.set_child(Some(&view));
+    dialog.present(Some(parent));
 }
 
 /// Échéances proposées : ce soir, demain matin, lundi matin.
@@ -95,14 +119,21 @@ pub fn reminders() -> Vec<(&'static str, i64)> {
 }
 
 pub fn snooze(parent: &impl IsA<gtk::Widget>, sender: &Sender<Msg>) {
-    let dialog = adw::Dialog::builder().title("Rappeler").content_width(360).build();
+    let s = sender.clone();
+    pick_time(parent, "Rappeler", "Rappeler à cette date", reminders(), move |t| s.emit(Msg::Act(Act::Snooze(Some(t)))));
+}
+
+/// Quelques échéances toutes prêtes, ou une date et une heure précises.
+pub fn pick_time(parent: &impl IsA<gtk::Widget>, title: &str, action: &str, quick: Vec<(&'static str, i64)>, done: impl Fn(i64) + 'static) {
+    let done = Rc::new(done);
+    let dialog = adw::Dialog::builder().title(title).content_width(360).build();
     let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(14).margin_start(16).margin_end(16).margin_bottom(16).build();
     let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
-    for (name, t) in reminders() {
+    for (name, t) in quick {
         let row = adw::ActionRow::builder().title(name).activatable(true).build();
-        let (s, d) = (sender.clone(), dialog.clone());
+        let (f, d) = (done.clone(), dialog.clone());
         row.connect_activated(move |_| {
-            s.emit(Msg::Act(Act::Snooze(Some(t))));
+            f(t);
             d.close();
         });
         list.append(&row);
@@ -118,8 +149,8 @@ pub fn snooze(parent: &impl IsA<gtk::Widget>, sender: &Sender<Msg>) {
         time.append(w);
     }
     content.append(&time);
-    let ok = gtk::Button::builder().label("Rappeler à cette date").css_classes(["ep-send"]).halign(gtk::Align::Center).build();
-    let (s, d) = (sender.clone(), dialog.clone());
+    let ok = gtk::Button::builder().label(action).css_classes(["ep-send"]).halign(gtk::Align::Center).build();
+    let d = dialog.clone();
     ok.connect_clicked(move |b| {
         let when = chrono::NaiveDate::from_ymd_opt(calendar.year(), calendar.month() as u32 + 1, calendar.day() as u32)
             .and_then(|x| x.and_hms_opt(hour.value() as u32, minute.value() as u32, 0))
@@ -128,7 +159,7 @@ pub fn snooze(parent: &impl IsA<gtk::Widget>, sender: &Sender<Msg>) {
             .filter(|t| *t > epistola_store::now());
         match when {
             Some(t) => {
-                s.emit(Msg::Act(Act::Snooze(Some(t))));
+                done(t);
                 d.close();
             }
             None => b.set_label("Choisis une date à venir"),
@@ -537,6 +568,7 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, page_name: Op
             "append_sent" => "Copie dans Envoyés",
             "save_draft" => "Brouillon",
             "move" | "delete_forever" => "Déplacement",
+            "create_folder" | "rename_folder" | "delete_folder" => "Dossier",
             _ => "Drapeau ou étiquette",
         };
         let st = store.clone();

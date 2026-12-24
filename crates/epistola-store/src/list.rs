@@ -100,6 +100,8 @@ pub struct MessageDetail {
     pub attachments: Vec<Attachment>,
     pub labels: Vec<String>,
     pub thread_id: Option<i64>,
+    /// En-tête `List-Unsubscribe` brut.
+    pub list_unsubscribe: Option<String>,
 }
 
 /// Message d'un fil, sans son corps complet.
@@ -130,7 +132,7 @@ static PARCEL_SENDERS: LazyLock<String> =
     LazyLock::new(|| parcel::domains().map(|d| format!("m.from_addr LIKE '%{d}'")).collect::<Vec<_>>().join(" OR "));
 
 fn role(r: &str) -> String {
-    format!("m.folder_id IN (SELECT id FROM folders WHERE role = '{r}')")
+    format!("m.folder_id IN (SELECT id FROM folders WHERE COALESCE(role, alias) = '{r}')")
 }
 
 fn midnight() -> i64 {
@@ -141,7 +143,7 @@ fn midnight() -> i64 {
 /// Condition SQL d'une vue. `:now` est inséré comme nombre.
 fn view_sql(view: &View, args: &mut Vec<Value>) -> String {
     let inbox = format!("{} AND (m.snoozed_until IS NULL OR m.snoozed_until <= {})", role("inbox"), now());
-    let visible = "m.folder_id NOT IN (SELECT id FROM folders WHERE role IN ('trash','spam'))";
+    let visible = "m.folder_id NOT IN (SELECT id FROM folders WHERE COALESCE(role, alias) IN ('trash','spam'))";
     let mut label = |name: &str| {
         args.push(Value::Text(name.to_owned()));
         let n = args.len();
@@ -211,7 +213,7 @@ fn expr_sql(e: &Expr, args: &mut Vec<Value>) -> String {
             };
             let n = bind(Value::Text(v.to_owned()));
             let p = bind(like(v));
-            format!("m.folder_id IN (SELECT id FROM folders WHERE role = ?{n} OR (role IS NULL AND display_name LIKE ?{p} ESCAPE '\\'))")
+            format!("m.folder_id IN (SELECT id FROM folders WHERE COALESCE(role, alias) = ?{n} OR (role IS NULL AND display_name LIKE ?{p} ESCAPE '\\'))")
         }
         Expr::Account(v) => {
             let n = bind(like(v));
@@ -306,7 +308,7 @@ impl Store {
             Some(e) => {
                 conditions.push(expr_sql(&e, &mut args));
                 if !mentions_folder(&e) {
-                    conditions.push("m.folder_id NOT IN (SELECT id FROM folders WHERE role IN ('trash','spam'))".into());
+                    conditions.push("m.folder_id NOT IN (SELECT id FROM folders WHERE COALESCE(role, alias) IN ('trash','spam'))".into());
                 }
             }
             None => {
@@ -344,7 +346,7 @@ impl Store {
         const MAX_AGE: i64 = 120 * 86_400;
         let sql = format!(
             "SELECT m.id, m.account_id, m.from_addr, m.subject, m.date, m.body_state = 'cached' FROM messages m
-             WHERE m.date > ?1 AND m.is_draft = 0 AND ({}) AND m.folder_id NOT IN (SELECT id FROM folders WHERE role = 'spam')",
+             WHERE m.date > ?1 AND m.is_draft = 0 AND ({}) AND m.folder_id NOT IN (SELECT id FROM folders WHERE COALESCE(role, alias) = 'spam')",
             *PARCEL_SENDERS
         );
         let mut known = self.parcels.borrow_mut();
@@ -426,8 +428,12 @@ impl Store {
         let mut st = self.db.prepare_cached(
             "SELECT name, MIN(color) FROM labels WHERE ?1 IS NULL OR account_id = ?1 GROUP BY name ORDER BY MIN(sort_order), name",
         )?;
+        let hidden = self.hidden_labels()?;
         for l in st.query_map([account], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (name, color) = l?;
+            if hidden.contains(&name) {
+                continue;
+            }
             let n = self.count(account, &View::Label(name.clone()), false)?;
             if n > 0 || !not_mail(&name) {
                 out.labels.push((name, color, n));
@@ -438,7 +444,7 @@ impl Store {
 
     pub fn message(&self, id: MessageId) -> Result<MessageDetail> {
         let sql = format!(
-            "SELECT {ROW}, m.folder_id, m.message_id, m.cc_addrs, m.body_text, m.body_html, m.eml_path, m.body_state, m.thread_id FROM messages m WHERE m.id = ?1"
+            "SELECT {ROW}, m.folder_id, m.message_id, m.cc_addrs, m.body_text, m.body_html, m.eml_path, m.body_state, m.thread_id, m.list_unsubscribe FROM messages m WHERE m.id = ?1"
         );
         let (folder, mut d) = self.db.prepare_cached(&sql)?.query_row([id], |r| {
             Ok((
@@ -459,10 +465,13 @@ impl Store {
                     attachments: Vec::new(),
                     labels: Vec::new(),
                     thread_id: r.get("thread_id")?,
+                    list_unsubscribe: r.get("list_unsubscribe")?,
                 },
             ))
         })?;
         d.folder = self.folder(folder)?;
+        let alias: Option<String> = self.db.query_row("SELECT alias FROM folders WHERE id = ?1", [folder], |r| r.get(0))?;
+        d.folder.role = d.folder.role.or(alias.as_deref().and_then(FolderRole::parse));
         d.references = self
             .db
             .prepare_cached("SELECT ref FROM message_refs WHERE message_id = ?1 AND ref IS NOT ?2 ORDER BY position")?

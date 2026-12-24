@@ -1,5 +1,6 @@
 //! Boîtes de démonstration : les messages fictifs des maquettes, sans réseau.
 
+use base64::prelude::*;
 use epistola_core::*;
 use epistola_store::{BodyUpdate, NewAccount, NewMessage, Store, now};
 
@@ -22,7 +23,7 @@ const INVITATION: &str = "From: Claire Fontaine <claire@exemple.test>\r\nTo: moi
 Message-ID: <reunion-3@demo>\r\nReferences: <reunion-1@demo> <reunion-2@demo>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
 --b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nParfait, à 14 h alors !\r\n\r\nJe t'envoie l'ordre du jour ce soir, avec le compte rendu de la dernière fois.\r\n\
 Si tu peux jeter un œil au budget avant, on gagnera du temps.\r\n\r\nÀ demain,\r\nClaire\r\n\
---b\r\nContent-Type: application/pdf; name=ordre-du-jour.pdf\r\nContent-Disposition: attachment; filename=ordre-du-jour.pdf\r\n\r\n%PDF-1.4 demo\r\n\
+--b\r\nContent-Type: application/pdf; name=ordre-du-jour.pdf\r\nContent-Disposition: attachment; filename=ordre-du-jour.pdf\r\n\r\n%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 420 300]/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>endobj\n4 0 obj<</Length 106>>stream\nBT /F 24 Tf 40 230 Td (Ordre du jour) Tj /F 14 Tf 0 -40 Td (1. Budget) Tj 0 -24 Td (2. Calendrier) Tj ET\nendstream endobj\n5 0 obj<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\r\n\
 --b\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet; name=budget-2027.xlsx\r\nContent-Disposition: attachment; filename=budget-2027.xlsx\r\n\r\ndemo\r\n\
 --b\r\nContent-Type: text/calendar; charset=utf-8; method=REQUEST\r\n\r\nBEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Réunion de janvier\r\nDTSTART:@START@\r\nDTEND:@END@\r\n\
 ORGANIZER:mailto:claire@exemple.test\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n--b--\r\n";
@@ -90,6 +91,18 @@ pub fn fill(store: &mut Store, dir: &std::path::Path) -> epistola_store::Result<
             let eml = INVITATION.replace("@START@", &stamp(14)).replace("@END@", &stamp(15));
             parsed = mime::parse(eml.as_bytes()).unwrap_or_default();
             raw = Some(eml);
+        } else if m.subject == "Photos du week-end" {
+            let photo = |name: &str, data: &[u8]| {
+                format!("--b\r\nContent-Type: image/png; name={name}\r\nContent-Disposition: attachment; filename={name}\r\nContent-Transfer-Encoding: base64\r\n\r\n{}\r\n", BASE64_STANDARD.encode(data))
+            };
+            let eml = format!(
+                "From: Paul Durand <paul@exemple.test>\r\nSubject: Photos\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{}\r\n{}{}--b--\r\n",
+                m.body.replace('\n', "\r\n"),
+                photo("lac.png", include_bytes!("../../../data/avatars/montagne.png")),
+                photo("plage.png", include_bytes!("../../../data/avatars/mer.png")),
+            );
+            parsed = mime::parse(eml.as_bytes()).unwrap_or_default();
+            raw = Some(eml);
         } else if m.subject == "Les offres du jour" {
             parsed.html = Some(PROMO_HTML.into());
         }
@@ -107,13 +120,13 @@ pub fn fill(store: &mut Store, dir: &std::path::Path) -> epistola_store::Result<
         let new = NewMessage {
             folder_id: inbox, uid: Some(i as u32 + 1), headers, received: start - m.ago * 60, snippet: text::snippet(&text, 160), size: text.len() as i64,
             is_read: !m.unread, is_flagged: m.flagged, labels: m.label.map(String::from).into_iter().collect(),
-            attachment_names: if m.subject.starts_with("Facture") { vec!["facture-2026-114.pdf".into()] } else { vec![] },
+            attachment_names: if m.subject.starts_with("Facture") { vec!["facture-2026-114.pdf".into()] } else if m.subject.starts_with("Photos") { vec!["lac.png".into(), "plage.png".into()] } else { vec![] },
             ..Default::default()
         };
         let id = store.ingest(account, inbox, &[new])?[0];
         let eml_path = match raw {
             Some(eml) => {
-                let p = dir.join("demo.eml");
+                let p = dir.join(format!("demo-{i}.eml"));
                 std::fs::write(&p, eml)?;
                 Some(p.to_string_lossy().into_owned())
             }

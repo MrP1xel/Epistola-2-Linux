@@ -285,3 +285,30 @@ fn accounts_are_customized_and_forgotten() {
     s.delete_account(a).unwrap();
     assert_ne!(s.favourites(Some(a)).unwrap().unwrap_or_default(), ["trash"]);
 }
+
+#[test]
+fn labels_are_ordered_hidden_and_renamed() {
+    let (mut s, a, inbox) = setup();
+    let id = s.ingest(a, inbox, &[msg(inbox, 7, "claire@x.test", "Bonjour")]).unwrap()[0];
+    for name in ["Un", "Deux", "Trois"] {
+        s.upsert_label(a, name, None).unwrap();
+    }
+    let names = |s: &Store| s.label_names(None).unwrap().into_iter().filter(|n| ["Un", "Deux", "Trois", "Trio"].contains(&n.as_str())).collect::<Vec<_>>();
+    s.move_label("Trois", true).unwrap();
+    assert_eq!(names(&s), ["Un", "Trois", "Deux"]);
+    s.hide_label("Trois", true).unwrap();
+    assert!(!s.counts(None).unwrap().labels.iter().any(|l| l.0 == "Trois"));
+    s.apply(&[id], &Action::Label { name: "Trois".into(), add: true }).unwrap();
+    s.rename_label(a, "Trois", "Trio").unwrap();
+    assert!(s.message(id).unwrap().labels.contains(&"Trio".to_owned()));
+    assert_eq!(s.hidden_labels().unwrap(), ["Trio"]);
+    s.delete_label(a, "Trio").unwrap();
+    assert!(!s.message(id).unwrap().labels.contains(&"Trio".to_owned()));
+    assert_eq!(names(&s), ["Un", "Deux"]);
+
+    s.save_search("Factures de Claire", Some("from:claire")).unwrap();
+    s.save_search("Factures de Claire", Some("from:claire is:unread")).unwrap();
+    assert_eq!(s.searches().unwrap(), [("Factures de Claire".to_owned(), "from:claire is:unread".to_owned())]);
+    s.save_search("Factures de Claire", None).unwrap();
+    assert!(s.searches().unwrap().is_empty());
+}

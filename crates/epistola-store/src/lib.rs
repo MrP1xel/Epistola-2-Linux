@@ -4,7 +4,7 @@ mod actions;
 mod ingest;
 mod list;
 
-pub use actions::{Action, PendingAction, PendingKind, Target, Undo};
+pub use actions::{Action, PendingAction, PendingKind, Scheduled, Target, Undo};
 pub use ingest::{BodyUpdate, FlagUpdate, NewMessage};
 pub use list::{Counts, ListQuery, MessageDetail, MessageRow, Only, Sort, ThreadItem};
 
@@ -35,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_server_count.sql"),
     include_str!("../migrations/0003_accounts_signatures.sql"),
     include_str!("../migrations/0004_authenticated.sql"),
+    include_str!("../migrations/0005_folder_alias.sql"),
 ];
 
 pub struct Store {
@@ -377,6 +378,122 @@ impl Store {
             .query_map([account], |r| r.get(0))?
             .map(|r| r.map_err(Into::into))
             .collect()
+    }
+
+    /// Réunit un dossier en double avec celui qui tient déjà ce rôle.
+    pub fn set_folder_alias(&self, id: FolderId, role: Option<FolderRole>) -> Result<()> {
+        self.db.execute("UPDATE folders SET alias = ?2 WHERE id = ?1", params![id, role.map(FolderRole::as_str)])?;
+        if role.is_some() {
+            self.db.execute("DELETE FROM labels WHERE folder_id = ?1", [id])?;
+        }
+        Ok(())
+    }
+
+    /// Le serveur a renommé le dossier : ses messages et son étiquette suivent.
+    pub fn rename_folder(&mut self, id: FolderId, path: &str, name: &str) -> Result<()> {
+        let old: String = self.db.query_row("SELECT display_name FROM folders WHERE id = ?1", [id], |r| r.get(0))?;
+        let tx = self.db.transaction()?;
+        tx.execute("UPDATE folders SET imap_path = ?2, display_name = ?3 WHERE id = ?1", params![id, path, name])?;
+        tx.execute("UPDATE OR REPLACE labels SET name = ?2 WHERE folder_id = ?1", params![id, name])?;
+        tx.commit()?;
+        self.rename_in_settings(&old, name)
+    }
+
+    pub fn forget_folder(&mut self, id: FolderId) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM labels WHERE folder_id = ?1", [id])?;
+        tx.execute("DELETE FROM folders WHERE id = ?1", [id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn labelled(&self, account: AccountId, name: &str) -> Result<Vec<MessageId>> {
+        let mut st = self.db.prepare("SELECT ml.message_id FROM message_labels ml JOIN labels l ON l.id = ml.label_id WHERE l.account_id = ?1 AND l.name = ?2")?;
+        let ids = st.query_map(params![account, name], |r| r.get(0))?;
+        Ok(ids.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Étiquette sans dossier : chaque message change de mot-clé.
+    pub fn rename_label(&mut self, account: AccountId, old: &str, new: &str) -> Result<()> {
+        let ids = self.labelled(account, old)?;
+        self.upsert_label(account, new, None)?;
+        self.apply(&ids, &Action::Label { name: new.to_owned(), add: true })?;
+        self.delete_label(account, old)?;
+        self.rename_in_settings(old, new)
+    }
+
+    /// Retire l'étiquette de ses messages, qui restent où ils sont.
+    pub fn delete_label(&mut self, account: AccountId, name: &str) -> Result<()> {
+        let ids = self.labelled(account, name)?;
+        self.apply(&ids, &Action::Label { name: name.to_owned(), add: false })?;
+        self.db.execute("DELETE FROM labels WHERE account_id = ?1 AND name = ?2 AND folder_id IS NULL", params![account, name])?;
+        Ok(())
+    }
+
+    /// Favoris et étiquettes masquées gardent leur choix sous le nouveau nom.
+    fn rename_in_settings(&self, old: &str, new: &str) -> Result<()> {
+        for rest in self.settings_with_prefix("favourites")? {
+            let key = format!("favourites{rest}");
+            let Some(mut keys) = self.setting(&key)?.and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok()) else { continue };
+            let wanted = View::Label(old.to_owned()).key();
+            if let Some(k) = keys.iter_mut().find(|k| **k == wanted) {
+                *k = View::Label(new.to_owned()).key();
+                self.set_setting(&key, &serde_json::to_string(&keys)?)?;
+            }
+        }
+        if self.hidden_labels()?.iter().any(|h| h == old) {
+            self.hide_label(old, false)?;
+            self.hide_label(new, true)?;
+        }
+        Ok(())
+    }
+
+    /// Avance ou recule une étiquette d'un rang, dans tous les comptes.
+    pub fn move_label(&mut self, name: &str, up: bool) -> Result<()> {
+        let mut names = self.label_names(None)?;
+        let Some(i) = names.iter().position(|n| n == name) else { return Ok(()) };
+        let j = if up { i.checked_sub(1) } else { Some(i + 1).filter(|j| *j < names.len()) };
+        let Some(j) = j else { return Ok(()) };
+        names.swap(i, j);
+        let tx = self.db.transaction()?;
+        for (order, n) in names.iter().enumerate() {
+            tx.execute("UPDATE labels SET sort_order = ?2 WHERE name = ?1", params![n, order as i64])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Étiquettes retirées de la colonne ; leurs messages restent dans « Tous les messages ».
+    pub fn hidden_labels(&self) -> Result<Vec<String>> {
+        Ok(self.setting("hidden_labels")?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+    }
+
+    pub fn hide_label(&self, name: &str, hide: bool) -> Result<()> {
+        let mut names = self.hidden_labels()?;
+        names.retain(|n| n != name);
+        if hide {
+            names.push(name.to_owned());
+        }
+        self.set_setting("hidden_labels", &serde_json::to_string(&names)?)
+    }
+
+    /// Recherches enregistrées : nom et texte.
+    pub fn searches(&self) -> Result<Vec<(String, String)>> {
+        Ok(self.setting("searches")?.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default())
+    }
+
+    /// `None` retire la recherche.
+    pub fn save_search(&self, name: &str, query: Option<&str>) -> Result<()> {
+        let mut all = self.searches()?;
+        match (all.iter().position(|s| s.0 == name), query) {
+            (Some(i), Some(q)) => all[i].1 = q.to_owned(),
+            (Some(i), None) => {
+                all.remove(i);
+            }
+            (None, Some(q)) => all.push((name.to_owned(), q.to_owned())),
+            (None, None) => {}
+        }
+        self.set_setting("searches", &serde_json::to_string(&all)?)
     }
 
     // --- Réglages --------------------------------------------------------

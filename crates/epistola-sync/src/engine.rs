@@ -147,6 +147,7 @@ async fn supervise(mut store: Store, cache: PathBuf, secrets: Secrets, emit: Emi
                         emit: emit.clone(),
                         safe_fetch: false,
                         inbox_dirty: false,
+                        folders_dirty: false,
                         reading: None,
                         strikes: 0,
                         batch: BATCH,
@@ -177,6 +178,8 @@ struct Worker {
     /// Le serveur écrit des BODYSTRUCTURE illisibles : on s'en passe.
     safe_fetch: bool,
     inbox_dirty: bool,
+    /// La liste des dossiers vient de changer.
+    folders_dirty: bool,
     /// Lecture en cours, pour savoir quoi éviter si elle coupe la session.
     reading: Option<Reading>,
     /// Coupures réseau successives pendant une lecture.
@@ -316,7 +319,7 @@ impl Worker {
         let mut next_full = tokio::time::Instant::now();
         loop {
             self.push_pending(&mut c).await?;
-            if tokio::time::Instant::now() >= next_full {
+            if std::mem::take(&mut self.folders_dirty) || tokio::time::Instant::now() >= next_full {
                 self.state(AccountState::Syncing);
                 self.inbox_dirty = false;
                 self.sync_all(&mut c, rx).await?;
@@ -372,7 +375,8 @@ impl Worker {
         let mut folders = Vec::new();
         for f in c.folders().await? {
             let id = self.store.upsert_folder(self.account.id, &f.path, &f.name, f.role)?;
-            if f.role.is_none() {
+            self.store.set_folder_alias(id, f.alias)?;
+            if f.role.is_none() && f.alias.is_none() {
                 self.store.upsert_label(self.account.id, &f.name, Some(id))?;
             }
             keep.push(id);
@@ -594,7 +598,7 @@ impl Worker {
                     c.create(&to.imap_path).await?;
                 }
                 match c.locate(&from.imap_path, at.uid, at.header_id.as_deref()).await? {
-                    Some(uid) => c.move_to(uid, &to.imap_path).await?,
+                    Some(uid) => c.move_to(&[uid], &to.imap_path).await?,
                     // Déjà déplacé, par un autre client ou un essai précédent.
                     None if at.header_id.is_some() && c.locate(&to.imap_path, None, at.header_id.as_deref()).await?.is_some() => {}
                     None => return Err(gone()),
@@ -662,6 +666,37 @@ impl Worker {
                     c.select(&drafts.imap_path).await?;
                     c.delete(&old).await?;
                 }
+            }
+            PendingKind::CreateFolder { name } => {
+                c.create_folder(name).await?;
+                self.folders_dirty = true;
+            }
+            PendingKind::RenameFolder { folder, name } => {
+                let from = self.path(*folder)?;
+                let path = c.rename_folder(&from.imap_path, name).await?;
+                self.store.rename_folder(from.id, &path, name)?;
+                self.folders_dirty = true;
+            }
+            PendingKind::DeleteFolder { folder } => {
+                let folder = self.path(*folder)?;
+                // Supprimer un libellé Gmail laisse les messages en place ; ailleurs, ils partiraient avec le dossier.
+                if !c.gmail {
+                    let trash = self.path(self.store.role_folder(self.account.id, FolderRole::Trash)?)?;
+                    if trash.uidvalidity.is_none() {
+                        c.create(&trash.imap_path).await?;
+                    }
+                    c.select(&folder.imap_path).await?;
+                    for uids in c.search("ALL").await?.chunks(BATCH) {
+                        c.move_to(uids, &trash.imap_path).await?;
+                    }
+                    let left = c.select(&folder.imap_path).await?.exists;
+                    if left > 0 {
+                        return Err(Error::Refused(format!("Dossier gardé : {left} messages n'ont pas pu aller à la corbeille")));
+                    }
+                }
+                c.delete_folder(&folder.imap_path).await?;
+                self.store.forget_folder(folder.id)?;
+                self.folders_dirty = true;
             }
             PendingKind::DeleteDraft { header_id } => {
                 if let Some(drafts) = self.store.folder_by_role(self.account.id, FolderRole::Drafts)? {

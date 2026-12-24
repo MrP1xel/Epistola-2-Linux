@@ -43,6 +43,8 @@ pub struct MessageList {
     select: gtk::ToggleButton,
     sorts: Vec<(Sort, gtk::CheckButton)>,
     filter: gtk::MenuButton,
+    compact: gtk::CheckButton,
+    keep: gtk::Button,
     logos: Rc<Logos>,
     bulk_label: gtk::Label,
     banner: gtk::Label,
@@ -72,7 +74,11 @@ impl MessageList {
         let s = sender.clone();
         select.connect_toggled(move |b| s.emit(Msg::Selecting(b.is_active())));
         names.append(&select);
-        let (sort_button, sorts) = sort_menu(sender, sort);
+        let keep = link_button("Enregistrer", sender, || Msg::KeepSearch);
+        keep.set_tooltip_text(Some("Garder cette recherche dans la colonne de gauche"));
+        keep.set_visible(false);
+        names.append(&keep);
+        let (sort_button, sorts, compact) = sort_menu(sender, sort);
         names.append(&sort_button);
         let filter = filter_menu(sender);
         names.append(&filter);
@@ -159,7 +165,7 @@ impl MessageList {
         body.add_named(&scroll, Some("list"));
         body.add_named(&empty, Some("empty"));
         root.append(&body);
-        Self { root, title, subtitle, tabs, tab_buttons, header, select, sorts, filter, logos, bulk_label, banner, body, empty, view, model, selection, items: Vec::new(), quiet }
+        Self { root, title, subtitle, tabs, tab_buttons, header, select, sorts, filter, compact, keep, logos, bulk_label, banner, body, empty, view, model, selection, items: Vec::new(), quiet }
     }
 
     pub fn set_header(&self, title: &str, subtitle: &str, tab: Option<Option<Category>>) {
@@ -207,6 +213,14 @@ impl MessageList {
 
     pub fn set_filter(&self, only: Only) {
         set_class(&self.filter, "active", only.any());
+    }
+
+    pub fn set_density(&self, compact: bool) {
+        self.compact.set_active(compact);
+    }
+
+    pub fn set_searching(&self, on: bool) {
+        self.keep.set_visible(on);
     }
 
     pub fn set_sort(&self, sort: Sort) {
@@ -327,7 +341,7 @@ fn ids(sel: &gtk::MultiSelection) -> Vec<MessageId> {
         .collect()
 }
 
-fn sort_menu(sender: &Sender<Msg>, current: Sort) -> (gtk::MenuButton, Vec<(Sort, gtk::CheckButton)>) {
+fn sort_menu(sender: &Sender<Msg>, current: Sort) -> (gtk::MenuButton, Vec<(Sort, gtk::CheckButton)>, gtk::CheckButton) {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
     content.append(&label("TRIER PAR", &["ep-section"]));
     let mut buttons: Vec<(Sort, gtk::CheckButton)> = Vec::new();
@@ -345,7 +359,12 @@ fn sort_menu(sender: &Sender<Msg>, current: Sort) -> (gtk::MenuButton, Vec<(Sort
         content.append(&b);
         buttons.push((sort, b));
     }
-    (menu_button("epistola-sort-symbolic", "Trier", &content), buttons)
+    content.append(&label("AFFICHAGE", &["ep-section"]));
+    let compact = gtk::CheckButton::with_label("Liste compacte");
+    let s = sender.clone();
+    compact.connect_toggled(move |b| s.emit(Msg::Density(b.is_active())));
+    content.append(&compact);
+    (menu_button("epistola-sort-symbolic", "Trier et densité", &content), buttons, compact)
 }
 
 fn filter_menu(sender: &Sender<Msg>) -> gtk::MenuButton {

@@ -44,12 +44,15 @@ Le courrier est dans `~/.local/share/epistola2` et `~/.cache/epistola2`.
 ## Ce qui marche
 
 - Réception IMAP avec notification immédiate (IDLE), dossiers, étiquettes Gmail, envoi SMTP
-- Toute la réception, ou triée en Principale, Transactions, Mises à jour et Promotions, avec les boîtes Colis et Factures. Les détails d'un message disent pourquoi il a été classé là.
+- Toute la réception, ou triée en Principale, Transactions, Mises à jour et Promotions, avec les boîtes Colis et Factures. Le motif est écrit au-dessus du message, et « Changer » corrige le classement, une fois ou pour tous les mails de l'expéditeur.
+- Désinscription des listes de diffusion en un clic, quand l'expéditeur la propose
 - Suivi des colis dans la liste (« En livraison · Livraison aujourd'hui »), d'après les mails d'Amazon, Colissimo, Chronopost, Mondial Relay, DPD, UPS… Aucun transporteur n'est interrogé.
 - Notification à chaque nouveau mail et nombre de non lus sur l'icône (docks d'Ubuntu, de Zorin OS et de KDE). Un réglage permet de continuer fenêtre fermée.
 - Archiver, supprimer, déplacer, étiqueter, signaler et rappeler plus tard, avec annulation. Les actions faites hors ligne partent à la reconnexion.
-- Recherche dans les messages téléchargés : `from:claire has:attachment before:2026-12-01 -promo`
-- Rédaction mise en forme : police, taille, couleurs, listes, citations, liens, images dans le texte et pièces jointes. Brouillons enregistrés tout seuls, annulation d'envoi pendant 5 secondes.
+- Recherche dans les messages téléchargés, avec un formulaire de filtres (expéditeur, dates, pièce jointe) ou au clavier : `from:claire has:attachment before:2026-12-01 -promo`. Les recherches utiles se gardent dans la colonne.
+- Rédaction mise en forme : police, taille, couleurs, listes, citations, liens, images dans le texte et pièces jointes. Brouillons enregistrés tout seuls, annulation d'envoi pendant 5 secondes, envoi programmé (Epistola doit être ouvert à l'heure dite).
+- Aperçu des images, des PDF et des textes joints sous le message, et « Tout enregistrer »
+- Dossiers et étiquettes : créer, renommer, supprimer, réordonner, masquer. Les doublons du type « Sent » et « Trash » rejoignent Envoyés et Corbeille.
 - Sélection multiple avec actions groupées, glisser-déposer vers un dossier ou une étiquette, tri et filtres de la liste
 - Logo de l'expéditeur dans la liste, pris sur son propre site. Un réglage permet de ne garder que ses initiales.
 - Vidéos YouTube et cartes Google Maps affichées sous le message. `gstreamer1.0-libav` est nécessaire pour les vidéos. Les réglages permettent de ne les charger que sur demande.

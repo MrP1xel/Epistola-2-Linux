@@ -15,6 +15,7 @@ pub mod query;
 pub mod rich;
 pub mod signature;
 pub mod text;
+pub mod unsubscribe;
 
 pub use model::*;
 pub use signature::Signature;

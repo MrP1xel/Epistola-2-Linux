@@ -3,7 +3,7 @@
 use crate::{Error, Result};
 use epistola_core::compose::{Draft, markdown_to_html};
 use epistola_core::{AccountId, Address, FolderRole, MessageId, mime, rich, text};
-use epistola_store::{BodyUpdate, NewMessage, PendingKind, Store, now};
+use epistola_store::{BodyUpdate, NewMessage, PendingKind, Scheduled, Store, now};
 use lettre::message::header::ContentType;
 use lettre::message::{Attachment, Mailbox, Message, MultiPart, SinglePart};
 use std::path::{Path, PathBuf};
@@ -160,19 +160,35 @@ pub fn discard_draft(store: &mut Store, account: AccountId, header_id: &str) -> 
 pub fn read_draft(store: &Store, id: MessageId, dir: &Path) -> Result<(Draft, Option<String>)> {
     let m = store.message(id)?;
     let path = m.eml_path.as_ref().ok_or_else(|| Error::Refused("Ce brouillon n'est pas encore téléchargé".into()))?;
-    let raw = std::fs::read(path)?;
-    let p = mime::parse(&raw).ok_or_else(|| Error::Refused("Brouillon illisible".into()))?;
+    from_eml(&std::fs::read(path)?, dir, &id.to_string())
+}
+
+/// Reprend un envoi programmé, après l'avoir retiré de la file. `None` : trop tard.
+pub fn reopen_scheduled(store: &mut Store, s: &Scheduled, dir: &Path) -> Result<Option<Draft>> {
+    let raw = std::fs::read(&s.eml_path)?;
+    let (mut d, _) = from_eml(&raw, dir, &format!("envoi-{}", s.id))?;
+    // Les Cci ne sont que dans l'enveloppe.
+    d.bcc = s.recipients.iter().filter(|r| !d.to.iter().chain(&d.cc).any(|a| a.addr == **r)).map(|r| Address::new(None, r)).collect();
+    if !store.cancel_pending(s.id)? {
+        return Ok(None);
+    }
+    let _ = std::fs::remove_file(&s.eml_path);
+    Ok(Some(d))
+}
+
+fn from_eml(raw: &[u8], dir: &Path, key: &str) -> Result<(Draft, Option<String>)> {
+    let p = mime::parse(raw).ok_or_else(|| Error::Refused("Brouillon illisible".into()))?;
     let mut attachments = Vec::new();
     for (i, a) in p.attachments.iter().filter(|a| !a.is_inline).enumerate() {
-        let sub = dir.join(format!("brouillon-{id}-{i}"));
+        let sub = dir.join(format!("brouillon-{key}-{i}"));
         std::fs::create_dir_all(&sub)?;
         let file = sub.join(&a.filename);
-        std::fs::write(&file, mime::attachment_bytes(&raw, a.part).unwrap_or_default())?;
+        std::fs::write(&file, mime::attachment_bytes(raw, a.part).unwrap_or_default())?;
         attachments.push(file);
     }
     let h = p.headers;
-    let bcc = mime::bcc(&raw);
-    let html = p.html.map(|h| rich::clean(&rich::attach_images(&h, &mime::inline_images(&raw))));
+    let bcc = mime::bcc(raw);
+    let html = p.html.map(|h| rich::clean(&rich::attach_images(&h, &mime::inline_images(raw))));
     let in_reply_to = h.references.last().cloned();
     Ok((
         Draft { to: h.to, cc: h.cc, bcc, subject: h.subject, body: p.text.unwrap_or_default().replace("\r\n", "\n"), html, in_reply_to, references: h.references, attachments },

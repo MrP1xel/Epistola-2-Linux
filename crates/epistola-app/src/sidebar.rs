@@ -25,6 +25,11 @@ pub struct Sidebar {
     /// « Autres dossiers », repliés au départ.
     others: Option<gtk::ToggleButton>,
     others_open: Rc<Cell<bool>>,
+    /// Recherches enregistrées, et leur bouton.
+    searches: Vec<(String, String)>,
+    search_rows: Vec<(String, gtk::Button)>,
+    search_box: gtk::Box,
+    scheduled: gtk::Button,
     account_buttons: Vec<(Option<AccountId>, gtk::Button, gtk::Label)>,
     account_shape: Vec<Account>,
     sender: Sender<Msg>,
@@ -61,6 +66,9 @@ impl Sidebar {
         let nav = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_start(10).margin_end(10).build();
         root.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&nav).build());
 
+        let scheduled = gtk::Button::builder().css_classes(["ep-nav", "ep-scheduled"]).margin_start(10).margin_end(10).visible(false).build();
+        on_click(&scheduled, sender, || Msg::Scheduled);
+        root.append(&scheduled);
         let foot = gtk::Box::builder().css_classes(["ep-foot"]).build();
         let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).hexpand(true).spacing(2).build();
         let status = label("", &[]);
@@ -81,11 +89,13 @@ impl Sidebar {
 
         Self {
             root, accounts, nav, status, retry, rows: Vec::new(), shape: Shape::default(), others: None, others_open: Rc::default(),
+            searches: Vec::new(), search_rows: Vec::new(), search_box: gtk::Box::new(gtk::Orientation::Vertical, 0), scheduled,
             account_buttons: Vec::new(), account_shape: Vec::new(), sender: sender.clone(),
         }
     }
 
-    pub fn update(&mut self, accounts: &[Account], active: Option<AccountId>, view: &View, searching: bool, counts: &Counts, favourites: Option<&[String]>) {
+    pub fn update(&mut self, accounts: &[Account], active: Option<AccountId>, view: &View, search: &str, counts: &Counts, favourites: Option<&[String]>) {
+        let searching = !search.is_empty();
         if self.account_shape != accounts || self.account_buttons.is_empty() {
             self.build_accounts(accounts);
         }
@@ -123,7 +133,7 @@ impl Sidebar {
                 b.set_active(true);
             }
         }
-        if shape != self.shape {
+        if shape != self.shape || self.rows.is_empty() {
             self.build_nav(shape);
         }
         for (v, button, count) in &self.rows {
@@ -135,6 +145,61 @@ impl Sidebar {
             };
             count.set_label(&if n > 0 { n.to_string() } else { String::new() });
             set_class(button, "active", !searching && v == view);
+        }
+    }
+
+    pub fn set_extras(&mut self, searches: &[(String, String)], current: &str, scheduled: usize) {
+        if self.searches != searches || self.search_rows.len() != searches.len() {
+            clear(&self.search_box);
+            self.search_rows.clear();
+            self.searches = searches.to_vec();
+            if !searches.is_empty() {
+                self.search_box.append(&label("RECHERCHES", &["ep-section"]));
+            }
+            for (name, query) in searches {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 13);
+                row.append(&gtk::Image::from_icon_name("epistola-search-symbolic"));
+                let title = ellipsis(name, &[]);
+                title.set_hexpand(true);
+                row.append(&title);
+                let button = gtk::Button::builder().css_classes(["ep-nav"]).child(&row).tooltip_text(format!("{query}\nClic droit : retirer")).build();
+                let q = query.clone();
+                on_click(&button, &self.sender, move || Msg::RunSearch(q.clone()));
+                let (s, n, b) = (self.sender.clone(), name.clone(), button.downgrade());
+                crate::account::on_secondary(&button, move || {
+                    let Some(b) = b.upgrade() else { return };
+                    let remove = gtk::Button::builder().label("Retirer cette recherche").css_classes(["flat"]).build();
+                    let popover = gtk::Popover::builder().child(&remove).build();
+                    popover.set_parent(&b);
+                    let (s, n, p) = (s.clone(), n.clone(), popover.downgrade());
+                    remove.connect_clicked(move |_| {
+                        if let Some(p) = p.upgrade() {
+                            p.popdown();
+                        }
+                        s.emit(Msg::SaveSearch(n.clone(), None));
+                    });
+                    popover.connect_closed(|p| {
+                        let p = p.clone();
+                        glib::idle_add_local_once(move || p.unparent());
+                    });
+                    popover.popup();
+                });
+                self.search_box.append(&button);
+                self.search_rows.push((query.clone(), button));
+            }
+        }
+        for (query, b) in &self.search_rows {
+            set_class(b, "active", query == current);
+        }
+        self.scheduled.set_visible(scheduled > 0);
+        if scheduled > 0 {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 13);
+            row.append(&gtk::Image::from_icon_name("epistola-scheduled-symbolic"));
+            let name = label("Envois programmés", &[]);
+            name.set_hexpand(true);
+            row.append(&name);
+            row.append(&label(&scheduled.to_string(), &["ep-count"]));
+            self.scheduled.set_child(Some(&row));
         }
     }
 
@@ -217,7 +282,12 @@ impl Sidebar {
         self.rows.clear();
         self.others = None;
         for (title, views) in ["FAVORIS", "BOÎTES INTELLIGENTES", "ÉTIQUETTES", "AUTRES DOSSIERS"].into_iter().zip(&shape) {
-            if views.is_empty() {
+            let labels = title == "ÉTIQUETTES";
+            if labels {
+                // Les recherches passent avant les étiquettes, qui peuvent être nombreuses.
+                self.nav.append(&self.search_box);
+            }
+            if views.is_empty() && (!labels || self.account_shape.is_empty()) {
                 continue;
             }
             let mut to = self.nav.clone();
@@ -235,6 +305,15 @@ impl Sidebar {
                 head.connect_toggled(move |h| open.set(h.is_active()));
                 self.nav.append(&revealer);
                 self.others = Some(head);
+            } else if labels {
+                let head = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                let name = label("DOSSIERS ET ÉTIQUETTES", &["ep-section"]);
+                name.set_hexpand(true);
+                head.append(&name);
+                head.append(&icon_button("epistola-new-folder-symbolic", "Nouveau dossier", &self.sender, || Msg::NewFolder));
+                head.append(&icon_button("epistola-filters-symbolic", "Gérer les dossiers", &self.sender, || Msg::Folders));
+                head.add_css_class("ep-labels-head");
+                self.nav.append(&head);
             } else {
                 self.nav.append(&label(title, &["ep-section"]));
             }
@@ -255,6 +334,14 @@ impl Sidebar {
                 let button = gtk::Button::builder().css_classes(["ep-nav"]).child(&row).build();
                 let v = view.clone();
                 on_click(&button, &self.sender, move || Msg::SelectView(v.clone()));
+                if let View::Label(name) = view {
+                    let (s, n, b) = (self.sender.clone(), name.clone(), button.downgrade());
+                    crate::account::on_secondary(&button, move || {
+                        if let Some(b) = b.upgrade() {
+                            s.emit(Msg::LabelMenu(b.upcast(), n.clone()));
+                        }
+                    });
+                }
                 if !matches!(view, View::Sent | View::Drafts | View::All | View::Reminders | View::Today | View::Unread | View::Parcels | View::Invoices | View::Vip) {
                     let drop = gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
                     let (s, v) = (self.sender.clone(), view.clone());

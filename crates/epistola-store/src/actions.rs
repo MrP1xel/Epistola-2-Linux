@@ -48,6 +48,10 @@ pub enum PendingKind {
     AppendSent { eml_path: String },
     SaveDraft { eml_path: String, header_id: String },
     DeleteDraft { header_id: String },
+    CreateFolder { name: String },
+    RenameFolder { folder: FolderId, name: String },
+    /// Son courrier va d'abord à la corbeille.
+    DeleteFolder { folder: FolderId },
 }
 
 impl PendingKind {
@@ -61,6 +65,9 @@ impl PendingKind {
             Self::AppendSent { .. } => "append_sent",
             Self::SaveDraft { .. } => "save_draft",
             Self::DeleteDraft { .. } => "delete_draft",
+            Self::CreateFolder { .. } => "create_folder",
+            Self::RenameFolder { .. } => "rename_folder",
+            Self::DeleteFolder { .. } => "delete_folder",
         }
     }
 }
@@ -72,6 +79,18 @@ pub struct PendingAction {
     pub message_id: Option<MessageId>,
     pub kind: PendingKind,
     pub attempts: i64,
+}
+
+/// Envoi programmé, ou reporté par le serveur.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Scheduled {
+    pub id: i64,
+    pub account_id: AccountId,
+    pub eml_path: String,
+    pub recipients: Vec<String>,
+    pub at: i64,
+    pub draft_id: Option<String>,
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -242,7 +261,7 @@ impl Store {
                     (None, Before::Snoozed(c.snoozed))
                 }
                 Action::DeleteForever => {
-                    let role: Option<String> = tx.query_row("SELECT role FROM folders WHERE id = ?1", [c.at.folder], |r| r.get(0))?;
+                    let role: Option<String> = tx.query_row("SELECT COALESCE(role, alias) FROM folders WHERE id = ?1", [c.at.folder], |r| r.get(0))?;
                     if !matches!(role.as_deref(), Some("trash" | "spam" | "drafts")) {
                         return Err(Error::Invalid("La suppression définitive n'est possible que depuis la corbeille ou le pourriel".into()));
                     }
@@ -335,6 +354,29 @@ impl Store {
             [account],
             |r| r.get(0),
         )?)
+    }
+
+    /// Messages qui attendent leur heure, au-delà du délai d'annulation.
+    pub fn scheduled(&self) -> Result<Vec<Scheduled>> {
+        const UNDO: i64 = 45;
+        let mut st = self.db.prepare_cached(
+            "SELECT id, account_id, payload, last_error FROM pending_actions WHERE kind = 'send' AND state = 'pending'
+               AND json_extract(payload, '$.not_before') > ?1 ORDER BY json_extract(payload, '$.not_before')",
+        )?;
+        let rows = st.query_map([now() + UNDO], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, String>(2)?, r.get(3)?)))?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (id, account_id, payload, error) = r?;
+            if let PendingKind::Send { eml_path, recipients, not_before, draft_id, .. } = serde_json::from_str(&payload)? {
+                out.push(Scheduled { id, account_id, eml_path, recipients, at: not_before, draft_id, error });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn send_now(&self, id: i64) -> Result<()> {
+        self.db.execute("UPDATE pending_actions SET payload = json_set(payload, '$.not_before', 0) WHERE id = ?1 AND kind = 'send' AND state = 'pending'", [id])?;
+        Ok(())
     }
 
     pub fn pending_done(&mut self, action: &PendingAction) -> Result<()> {

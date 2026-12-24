@@ -571,3 +571,66 @@ fn unencrypted_remote_servers_are_refused() {
     assert!(matches!(check_account_blocking(&s.account(id).unwrap(), &secrets), Err(epistola_sync::Error::Refused(_))));
 }
 
+
+#[test]
+#[ignore = "nécessite dovecot-imapd"]
+fn folders_are_managed_and_doubles_merged() {
+    let server = Dovecot::start(None);
+    let mut other = server.other_client();
+    other.run("CREATE Trash");
+    other.append("Trash", &mail(1, "Jeté ailleurs", "", "corps"));
+    other.run("CREATE \"Vieux projets\"");
+    other.append("\"Vieux projets\"", &mail(2, "À garder", "", "corps"));
+    let mut c = Client::new(server.port, 1, "secret");
+    c.wait_state(connected);
+    assert!(c.find(View::Trash, "Jeté ailleurs").is_some(), "« Trash » s'affiche avec la Corbeille");
+    assert_eq!(c.store.label_names(None).unwrap(), ["Vieux projets"]);
+
+    let a = c.account;
+    c.store.save_search("x", Some("from:a")).unwrap();
+    c.store.set_favourites(None, &["label:Vieux projets".into()]).unwrap();
+    let folder = c.store.label_folder(a, "Vieux projets").unwrap().unwrap();
+    c.store.enqueue(a, None, &PendingKind::RenameFolder { folder: folder.id, name: "Été".into() }).unwrap();
+    c.store.enqueue(a, None, &PendingKind::CreateFolder { name: "Été / Plage".into() }).unwrap();
+    c.engine().push();
+    let store = c.store.reopen().unwrap();
+    wait_for("dossiers renommé et créé", || store.label_names(None).unwrap() == ["Été", "Été / Plage"]);
+    assert!(c.find(View::Label("Été".into()), "À garder").is_some());
+    assert_eq!(c.store.favourites(None).unwrap().unwrap(), ["label:Été"]);
+    let list = other.run("LIST \"\" *");
+    assert!(list.contains("&AMk-t&AOk-") && !list.contains("Vieux"), "{list}");
+
+    // Supprimer un dossier ne détruit pas son courrier.
+    let plage = c.store.label_folder(a, "Été / Plage").unwrap().unwrap();
+    c.store.enqueue(a, None, &PendingKind::DeleteFolder { folder: plage.id }).unwrap();
+    c.store.enqueue(a, None, &PendingKind::DeleteFolder { folder: folder.id }).unwrap();
+    c.engine().push();
+    wait_for("dossiers supprimés", || store.label_names(None).unwrap().is_empty());
+    assert!(other.subjects("Corbeille").contains("=?") || other.subjects("Corbeille").contains("garder"));
+    let view = || store.list(&ListQuery { account: None, view: View::Trash, category: None, search: String::new(), limit: 10, sort: Default::default(), only: Default::default() }).unwrap();
+    wait_for("message à la corbeille", || view().iter().any(|r| r.subject == "À garder"));
+    assert!(c.store.failed_actions().unwrap().is_empty());
+}
+
+#[test]
+fn scheduled_message_can_be_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("e.db")).unwrap();
+    let host = || ("127.0.0.1".to_owned(), 1, Security::Plain);
+    let a = store
+        .add_account(&NewAccount { address: "moi@x.test".into(), display_name: None, short_label: "x".into(), imap: host(), smtp: host(), login: "moi".into(), auth_kind: AuthKind::Password, is_gmail: false, secret_ref: None })
+        .unwrap();
+    let to = |s: &str| vec![Address::new(None, s)];
+    let d = Draft { to: to("a@x.test"), bcc: to("secret@x.test"), subject: "Plus tard".into(), body: "Bonjour".into(), ..Default::default() };
+    queue_send(&mut store, dir.path(), a, &d, None, 5).unwrap();
+    assert!(store.scheduled().unwrap().is_empty(), "le délai d'annulation n'est pas une programmation");
+    queue_send(&mut store, dir.path(), a, &d, None, 3600).unwrap();
+    let s = store.scheduled().unwrap().remove(0);
+    assert!(store.next_pending(a).unwrap().is_none());
+    let back = reopen_scheduled(&mut store, &s, dir.path()).unwrap().unwrap();
+    assert_eq!((back.subject.as_str(), back.body.trim(), &back.to, &back.bcc), ("Plus tard", "Bonjour", &d.to, &d.bcc));
+    assert!(store.scheduled().unwrap().is_empty());
+    queue_send(&mut store, dir.path(), a, &d, None, 3600).unwrap();
+    store.send_now(store.scheduled().unwrap()[0].id).unwrap();
+    assert!(matches!(store.next_pending(a).unwrap().unwrap().kind, PendingKind::Send { .. }));
+}

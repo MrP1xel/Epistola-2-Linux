@@ -5,8 +5,11 @@ use crate::logos::Logos;
 use crate::reader::{Options, Reader, message_menu};
 use crate::sidebar::{Sidebar, updated};
 use crate::widgets::*;
-use crate::{APP_ID, account, Paths, compose, dialogs, theme};
+use crate::folders::{self, Change};
+use crate::later::{self, Later};
+use crate::{APP_ID, Paths, account, compose, dialogs, files, finder, theme};
 use epistola_core::compose::{Draft, Original, ReplyKind, format_addresses, reply};
+use epistola_core::unsubscribe::{ONE_CLICK, Way};
 use epistola_core::*;
 use epistola_store::{Action, Counts, ListQuery, MessageDetail, Only, Sort, Store, Target, Undo, now};
 use epistola_sync::{Engine, Secrets, SyncEvent};
@@ -38,7 +41,8 @@ pub enum Act {
     Snooze(Option<i64>),
     MoveTo(FolderId),
     Label(String),
-    Classify(Category, Option<SmartMailbox>),
+    /// Le dernier champ retient ce choix pour l'expéditeur.
+    Classify(Category, Option<SmartMailbox>, bool),
     ToggleVip,
     DeleteForever,
     DeleteForeverConfirmed,
@@ -53,6 +57,22 @@ pub enum Msg {
     /// `None` : toute la réception, sans tri.
     SelectCategory(Option<Category>),
     Search(String),
+    /// Lance une recherche écrite par le formulaire ou enregistrée.
+    RunSearch(String),
+    /// Demande un nom pour enregistrer cette recherche.
+    NameSearch(String),
+    /// Enregistre la recherche affichée.
+    KeepSearch,
+    /// Sans texte, la recherche est retirée.
+    SaveSearch(String, Option<String>),
+    /// Menu, renommage et création d'un dossier ou d'une étiquette.
+    LabelMenu(gtk::Widget, String),
+    Folders,
+    NewFolder,
+    RenameFolder(String),
+    DeleteFolder(String),
+    Folder(Change),
+    Density(bool),
     Selected(Vec<MessageId>),
     /// Mode sélection, avec une case par ligne.
     Selecting(bool),
@@ -75,6 +95,12 @@ pub enum Msg {
     ShowSource,
     OpenAttachment(MessageId, usize),
     SaveAttachment(MessageId, usize),
+    SaveAll(MessageId),
+    /// Montre ou referme l'aperçu d'une pièce jointe.
+    Preview(usize),
+    Unsubscribe,
+    UnsubscribeBy(MessageId, Way),
+    Unsubscribed(MessageId),
     OpenLink(String),
     HoverLink(Option<String>),
     ContextMenu(gtk::Widget, f64, f64),
@@ -83,7 +109,10 @@ pub enum Msg {
     Reply(ReplyKind),
     ExpandReply,
     QuickReply(String),
-    Send { account: AccountId, draft: Box<Draft>, draft_id: Option<String> },
+    /// `at` : envoi programmé.
+    Send { account: AccountId, draft: Box<Draft>, draft_id: Option<String>, at: Option<i64> },
+    Scheduled,
+    Later(Later),
     UndoSend { pending: i64, account: AccountId, draft: Box<Draft>, draft_id: Option<String> },
     QueueChanged,
     /// Une fenêtre de rédaction s'est fermée, ou n'a pas pu.
@@ -347,6 +376,47 @@ impl App {
                     self.navigate(w);
                 }
             }
+            Msg::RunSearch(q) => w.search.set_text(&q),
+            Msg::NameSearch(q) => {
+                let s = self.sender.clone();
+                finder::ask_name(root, "Enregistrer la recherche", &q.clone(), "", "Enregistrer", move |name| s.emit(Msg::SaveSearch(name, Some(q.clone()))));
+            }
+            Msg::KeepSearch => self.sender.emit(Msg::NameSearch(self.search.clone())),
+            Msg::SaveSearch(name, q) => {
+                self.store.borrow().save_search(&name, q.as_deref())?;
+                self.toast(w, &if q.is_some() { format!("« {name} » est dans la colonne de gauche") } else { format!("Recherche « {name} » retirée") });
+                self.refresh(w);
+            }
+            Msg::LabelMenu(at, name) => folders::menu(&at, &name, &self.sender),
+            Msg::Folders => folders::manage(root, &self.store, &self.sender),
+            Msg::NewFolder => folders::create(root, &self.accounts, self.account, &self.sender),
+            Msg::RenameFolder(name) => folders::rename(root, &name, &self.sender),
+            Msg::DeleteFolder(name) => {
+                let accounts: Vec<Account> = self.accounts.iter().filter(|a| self.account.is_none_or(|x| x == a.id)).cloned().collect();
+                folders::delete(root, &self.store, &accounts, &name, &self.sender);
+            }
+            Msg::Folder(change) => {
+                let accounts: Vec<AccountId> = self.account.map_or_else(|| self.accounts.iter().map(|a| a.id).collect(), |a| vec![a]);
+                let said = folders::apply(&self.store, &accounts, &change)?;
+                self.push();
+                let gone = match &change {
+                    Change::Rename(name, _) | Change::Delete(name) | Change::Hide(name, true) => self.view == View::Label(name.clone()),
+                    _ => false,
+                };
+                if gone {
+                    self.view = View::Inbox;
+                    self.navigate(w);
+                } else {
+                    self.refresh(w);
+                }
+                if let Some(text) = said {
+                    self.toast(w, &text);
+                }
+            }
+            Msg::Density(compact) => {
+                self.store.borrow().set_setting("density", if compact { "compact" } else { "comfortable" })?;
+                self.apply_density(w);
+            }
             Msg::Selected(ids) => self.selection(w, &ids)?,
             Msg::Selecting(on) => {
                 w.list.set_selecting(on);
@@ -455,6 +525,39 @@ impl App {
                     }
                 });
             }
+            Msg::SaveAll(id) => {
+                let parts: Vec<usize> = self.store.borrow().message(id)?.attachments.iter().filter(|a| !a.is_inline && a.mime_type != "text/calendar").map(|a| a.part).collect();
+                let all = parts.into_iter().map(|p| self.attachment(id, p)).collect::<Result<Vec<_>, _>>()?;
+                let s = self.sender.clone();
+                files::save_all(root, all, move |text| s.emit(Msg::Toast(text)));
+            }
+            Msg::Preview(part) => {
+                self.options.preview = if self.options.preview == Some(part) { None } else { Some(part) };
+                self.show_open(w)?;
+            }
+            Msg::Unsubscribe => {
+                if let Some(m) = self.detail()?
+                    && let Some(way) = crate::reader::unsubscribe_way(&m) {
+                        let who = m.row.from.display();
+                        let text = match &way {
+                            Way::OneClick(_) => format!("Epistola envoie la demande au site de {who}. Rien d'autre à faire."),
+                            Way::Mail { to, .. } => format!("Epistola envoie un mail de désinscription à {to}, depuis ton adresse."),
+                            Way::Page(_) => format!("{who} demande de confirmer sur sa page, qui va s'ouvrir dans ton navigateur."),
+                        };
+                        let id = m.row.id;
+                        dialogs::confirm(root, "Se désinscrire ?", &text, if matches!(way, Way::Page(_)) { "Ouvrir la page" } else { "Se désinscrire" }, &self.sender, move || Msg::UnsubscribeBy(id, way.clone()));
+                    }
+            }
+            Msg::UnsubscribeBy(id, way) => self.unsubscribe(root, id, way)?,
+            Msg::Unsubscribed(id) => {
+                let from = self.store.borrow().message(id)?.row.from;
+                self.store.borrow().set_setting(&format!("unsubscribed:{}", from.addr.to_lowercase()), &now().to_string())?;
+                self.toast(w, &format!("Désinscription demandée à {}", from.display()));
+                if self.open == Some(id) {
+                    self.options.unsubscribed = Some(now());
+                    self.show_open(w)?;
+                }
+            }
             Msg::OpenLink(uri) => self.open_link(root, &uri),
             Msg::HoverLink(uri) => self.set_status(w, uri.as_deref()),
             Msg::ContextMenu(widget, x, y) => {
@@ -509,12 +612,12 @@ impl App {
                     let mut d = self.reply_draft(&m, ReplyKind::Sender)?;
                     d.body = format!("{text}{}", d.body);
                     self.sign(m.row.account_id, &mut d)?;
-                    self.send(w, m.row.account_id, d, None)?;
+                    self.send(w, m.row.account_id, d, None, None)?;
                     w.reader.clear_reply();
                 }
             }
-            Msg::Send { account, draft, draft_id } => {
-                if let Err(e) = self.send(w, account, (*draft).clone(), draft_id.clone()) {
+            Msg::Send { account, draft, draft_id, at } => {
+                if let Err(e) = self.send(w, account, (*draft).clone(), draft_id.clone(), at) {
                     // Le texte ne doit jamais être perdu : la fenêtre revient.
                     self.compose(root, account, *draft, draft_id, From::Unsent)?;
                     return Err(e);
@@ -526,6 +629,35 @@ impl App {
                 } else {
                     self.toast(w, "Trop tard, le message est parti");
                 }
+            }
+            Msg::Scheduled => later::show(root, &self.store, &self.sender),
+            Msg::Later(what) => {
+                let (Later::Edit(id) | Later::Now(id) | Later::Cancel(id)) = what;
+                let Some(s) = self.store.borrow().scheduled()?.into_iter().find(|s| s.id == id) else {
+                    return Err(epistola_sync::Error::Refused("Trop tard, le message est parti".into()));
+                };
+                if matches!(what, Later::Now(_)) {
+                    self.store.borrow().send_now(id)?;
+                    self.toast(w, "Message en cours d'envoi");
+                    self.push();
+                    self.refresh(w);
+                    return Ok(());
+                }
+                // Lié à part : la base doit être libre pour enregistrer le brouillon.
+                let reopened = epistola_sync::reopen_scheduled(&mut self.store.borrow_mut(), &s, &self.paths.cache)?;
+                if let Some(draft) = reopened {
+                    // Enregistré d'abord : le texte ne dépend plus de la fenêtre.
+                    let saved = epistola_sync::save_draft(&mut self.store.borrow_mut(), &self.paths.outbox(), s.account_id, &draft, None)?;
+                    if matches!(what, Later::Edit(_)) {
+                        self.compose(root, s.account_id, draft, Some(saved), From::Saved)?;
+                    } else {
+                        self.toast(w, "Envoi annulé, le message est dans Brouillons");
+                    }
+                } else {
+                    self.toast(w, "Trop tard, le message est parti");
+                }
+                self.push();
+                self.refresh(w);
             }
             Msg::QueueChanged => {
                 self.push();
@@ -614,8 +746,13 @@ impl App {
                 }
             }
             Msg::PickCategory => {
-                if !w.list.selected().is_empty() {
-                    dialogs::classify(root, &self.sender);
+                let ids = w.list.selected();
+                if !ids.is_empty() {
+                    let from = match ids.as_slice() {
+                        [id] => Some(self.store.borrow().message(*id)?.row.from.addr),
+                        _ => None,
+                    };
+                    dialogs::classify(root, from, &self.sender);
                 }
             }
             Msg::PickReminder => {
@@ -715,7 +852,10 @@ impl App {
         }
         let favourites = self.store.borrow().favourites(self.account).unwrap_or_default();
         w.list.set_unread(&self.counts.categories);
-        w.sidebar.update(&self.accounts, self.account, &self.view, !self.search.is_empty(), &self.counts, favourites.as_deref());
+        let searches = self.store.borrow().searches().unwrap_or_default();
+        let waiting = self.store.borrow().scheduled().map_or(0, |s| s.len());
+        w.sidebar.update(&self.accounts, self.account, &self.view, &self.search, &self.counts, favourites.as_deref());
+        w.sidebar.set_extras(&searches, &self.search, waiting);
         w.sidebar.set_status(&self.accounts, &self.states, self.last_sync);
         self.set_status(w, None);
         self.refresh_list(w);
@@ -755,6 +895,7 @@ impl App {
             (View::Inbox, _) => "Rien ici, le bureau est propre",
             _ => "Aucun message",
         };
+        w.list.set_searching(searching);
         w.list.set_rows(rows, &self.accounts, &self.view, self.account.is_none(), self.sort, empty);
         let offline = self.accounts.iter().any(|a| matches!(self.states.get(&a.id), Some(AccountState::Offline(_))));
         w.list.set_banner(offline.then_some("Hors ligne : les actions seront appliquées à la reconnexion"));
@@ -794,7 +935,8 @@ impl App {
                 let m = self.store.borrow().message(*id)?;
                 let spam = m.folder.role == Some(FolderRole::Spam);
                 let trusted = !spam && self.setting(&format!("images:{}", m.row.from.addr.to_lowercase()), "") == "1";
-                self.options = Options { images: trusted, ..Options::default() };
+                let unsubscribed = self.store.borrow().setting(&format!("unsubscribed:{}", m.row.from.addr.to_lowercase()))?.and_then(|t| t.parse().ok());
+                self.options = Options { images: trusted, unsubscribed, ..Options::default() };
                 if !m.row.is_read && !spam {
                     self.store.borrow_mut().apply(&[*id], &Action::SetRead(true))?;
                     self.push();
@@ -874,7 +1016,7 @@ impl App {
                 };
                 (Action::Label { name: name.clone(), add }, format!("Étiquette {name} {}", if add { "ajoutée" } else { "retirée" }))
             }
-            Act::Classify(c, mailbox) => return self.classify(w, &ids, c, mailbox),
+            Act::Classify(c, mailbox, always) => return self.classify(w, &ids, c, mailbox, always),
             Act::ToggleVip => {
                 for r in &rows {
                     self.store.borrow().set_vip(&r.from.addr, !r.is_vip)?;
@@ -958,13 +1100,19 @@ impl App {
         Ok(())
     }
 
-    fn classify(&mut self, w: &mut Widgets, ids: &[MessageId], category: Category, mailbox: Option<SmartMailbox>) -> Outcome {
+    fn classify(&mut self, w: &mut Widgets, ids: &[MessageId], category: Category, mailbox: Option<SmartMailbox>, always: bool) -> Outcome {
         for id in ids {
             self.store.borrow_mut().classify_manually(*id, category, mailbox)?;
         }
         // La règle n'est retenue qu'avec un accord explicite.
         if let [id] = ids {
             let from = self.store.borrow().message(*id)?.row.from.addr;
+            if always {
+                self.store.borrow_mut().learn_sender(&from, category, mailbox)?;
+                self.toast(w, &format!("Les mails de {from} iront dans {}", category.label()));
+                self.navigate(w);
+                return Ok(());
+            }
             let toast = adw::Toast::builder()
                 .title(glib::markup_escape_text(&format!("Toujours classer {from} en {} ?", category.label())))
                 .button_label("Oui")
@@ -1042,12 +1190,19 @@ impl App {
         self.compose(root, m.row.account_id, draft, id, From::Saved)
     }
 
-    fn send(&mut self, w: &mut Widgets, account: AccountId, draft: Draft, draft_id: Option<String>) -> Outcome {
-        let delay: i64 = self.setting("undo_send", "5").parse().unwrap_or(5);
+    fn send(&mut self, w: &mut Widgets, account: AccountId, draft: Draft, mut draft_id: Option<String>, at: Option<i64>) -> Outcome {
+        let undo: i64 = self.setting("undo_send", "5").parse().unwrap_or(5);
+        let delay = at.map_or(undo, |t| (t - now()).max(undo));
         let pending = epistola_sync::queue_send(&mut self.store.borrow_mut(), &self.paths.outbox(), account, &draft, draft_id.clone(), delay)?;
+        if at.is_some() && let Some(id) = draft_id.take() {
+            // Le message programmé remplace son brouillon, qui pourrait sinon partir une seconde fois.
+            epistola_sync::discard_draft(&mut self.store.borrow_mut(), account, &id)?;
+        }
         self.push();
         let to = draft.to.first().or(draft.cc.first()).or(draft.bcc.first()).map(|a| format_addresses(std::slice::from_ref(a))).unwrap_or_default();
-        let text = format!("Message pour {to} en cours d'envoi");
+        let text = at.map_or_else(|| format!("Message pour {to} en cours d'envoi"), |t| format!("Message pour {to} programmé : {}", text::full_time(t, now())));
+        let delay = if at.is_some() { 8 } else { delay };
+        self.queue_refresh();
         if delay > 0 {
             let toast = adw::Toast::builder().title(glib::markup_escape_text(&text)).button_label("Annuler").timeout(delay as u32).build();
             let s = self.sender.clone();
@@ -1168,9 +1323,38 @@ impl App {
     fn apply_density(&self, w: &Widgets) {
         if self.setting("density", "comfortable") == "compact" {
             w.list.root.add_css_class("ep-compact");
+            w.list.set_density(true);
         } else {
+            w.list.set_density(false);
             w.list.root.remove_css_class("ep-compact");
         }
+    }
+
+    fn unsubscribe(&mut self, root: &adw::ApplicationWindow, id: MessageId, way: Way) -> Outcome {
+        if self.demo {
+            self.sender.emit(Msg::Unsubscribed(id));
+            return Ok(());
+        }
+        match way {
+            Way::OneClick(url) => {
+                let s = self.sender.clone();
+                glib::spawn_future_local(async move {
+                    s.emit(match one_click(&url).await {
+                        Ok(()) => Msg::Unsubscribed(id),
+                        Err(e) => Msg::Toast(format!("Désinscription refusée par le site : {e}")),
+                    });
+                });
+            }
+            Way::Mail { to, subject, body } => {
+                let account = self.store.borrow().message(id)?.row.account_id;
+                let draft = Draft { to: vec![Address::new(None, &to)], subject, body, ..Default::default() };
+                epistola_sync::queue_send(&mut self.store.borrow_mut(), &self.paths.outbox(), account, &draft, None, 0)?;
+                self.push();
+                self.sender.emit(Msg::Unsubscribed(id));
+            }
+            Way::Page(url) => self.open_link(root, &url),
+        }
+        Ok(())
     }
 
     fn open_link(&self, root: &adw::ApplicationWindow, uri: &str) {
@@ -1194,6 +1378,20 @@ impl App {
                 s.emit(Msg::Toast(format!("Ouverture impossible : {e}")));
             }
         });
+    }
+}
+
+/// Demande de désinscription de la RFC 8058, sans cookie ni redirection.
+async fn one_click(url: &str) -> Result<(), String> {
+    use webkit6::soup::{self, prelude::*};
+    let session = soup::Session::builder().timeout(20).user_agent("Mozilla/5.0").build();
+    let message = soup::Message::new("POST", url).map_err(|e| e.to_string())?;
+    message.set_flags(soup::MessageFlags::NO_REDIRECT);
+    message.set_request_body_from_bytes(Some("application/x-www-form-urlencoded"), Some(&glib::Bytes::from_static(ONE_CLICK.as_bytes())));
+    session.send_and_read_future(&message, glib::Priority::DEFAULT).await.map_err(|e| e.to_string())?;
+    match message.status_code() {
+        200..=299 => Ok(()),
+        n => Err(format!("erreur {n}")),
     }
 }
 
@@ -1255,7 +1453,7 @@ fn build(root: &adw::ApplicationWindow, s: &Sender<Msg>, list_width: i32, app: &
         }
     }
     bar.append(&gtk::Box::builder().hexpand(true).build());
-    let search = gtk::SearchEntry::builder().placeholder_text("Rechercher").css_classes(["ep-search"]).valign(gtk::Align::Center).width_request(300).search_delay(180).tooltip_text("from: subject: is:unread has:attachment before: larger: -exclu (a OR b)").build();
+    let search = gtk::SearchEntry::builder().placeholder_text("Rechercher").css_classes(["ep-search"]).valign(gtk::Align::Center).width_request(250).search_delay(180).tooltip_text("from: subject: is:unread has:attachment before: larger: -exclu (a OR b)").build();
     let s2 = s.clone();
     search.connect_search_changed(move |e| s2.emit(Msg::Search(e.text().into())));
     let s2 = s.clone();
@@ -1263,6 +1461,7 @@ fn build(root: &adw::ApplicationWindow, s: &Sender<Msg>, list_width: i32, app: &
     let s2 = s.clone();
     search.connect_activate(move |_| s2.emit(Msg::Step(0)));
     bar.append(&search);
+    bar.append(&finder::button(s));
     bar.append(&gtk::WindowControls::builder().side(gtk::PackType::End).margin_start(12).valign(gtk::Align::Center).build());
 
     let sidebar = Sidebar::new(s);
@@ -1410,4 +1609,45 @@ fn keys(root: &adw::ApplicationWindow, s: &Sender<Msg>) {
         glib::Propagation::Stop
     });
     root.add_controller(c);
+}
+
+#[cfg(test)]
+mod unsubscribe_tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// Répond une fois avec ce statut et rend la requête reçue.
+    fn serve(status: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/stop", l.local_addr().unwrap());
+        let t = std::thread::spawn(move || {
+            let (mut c, _) = l.accept().unwrap();
+            let mut got = Vec::new();
+            let mut buf = [0; 1024];
+            while !String::from_utf8_lossy(&got).contains(ONE_CLICK) {
+                let n = c.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+            }
+            write!(c, "HTTP/1.1 {status}\r\nLocation: http://127.0.0.1:1/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+            String::from_utf8(got).unwrap()
+        });
+        (url, t)
+    }
+
+    #[test]
+    fn one_click_posts_and_never_follows() {
+        let context = glib::MainContext::new();
+        context.with_thread_default(|| {
+            let (url, t) = serve("200 OK");
+            context.block_on(one_click(&url)).unwrap();
+            let got = t.join().unwrap();
+            assert!(got.starts_with("POST /stop") && got.ends_with(ONE_CLICK), "{got}");
+            let (url, t) = serve("302 Found");
+            assert!(context.block_on(one_click(&url)).is_err());
+            t.join().unwrap();
+        }).unwrap();
+    }
 }
