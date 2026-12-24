@@ -250,3 +250,34 @@ fn every_mail_of_a_parcel_follows_it() {
     assert_eq!(shown(&s), [Some("Colis livré".into()), Some("Colis livré".into())]);
     assert!(s.list(&query(View::Inbox)).unwrap().iter().any(|r| r.subject == "Bonjour" && r.parcel.is_none()));
 }
+
+#[test]
+fn accounts_are_customized_and_forgotten() {
+    let (mut s, a, _) = setup();
+    let mut account = s.account(a).unwrap();
+    account.short_label = "Maison".into();
+    account.avatar = Some("icon:home".into());
+    s.customize_account(&account).unwrap();
+    assert_eq!(s.account(a).unwrap(), account);
+
+    assert_eq!(s.favourites(Some(a)).unwrap(), None);
+    s.set_favourites(Some(a), &["sent".into(), "label:Vacances".into()]).unwrap();
+    assert_eq!(s.favourites(Some(a)).unwrap().unwrap(), ["sent", "label:Vacances"]);
+    assert_eq!(s.favourites(None).unwrap(), None);
+
+    let (pro, perso) = (s.add_signature("Pro", "Moi\nAtelier").unwrap(), s.add_signature("Perso", "Bises").unwrap());
+    let name = |s: &Store| s.default_signature(a).unwrap().map(|x| x.name);
+    assert_eq!(name(&s), None);
+    s.set_setting("signature", &pro.to_string()).unwrap();
+    assert_eq!(name(&s).as_deref(), Some("Pro"));
+    s.set_setting(&format!("signature:{a}"), &perso.to_string()).unwrap();
+    assert_eq!(name(&s).as_deref(), Some("Perso"));
+    s.set_setting(&format!("signature:{a}"), "none").unwrap();
+    assert_eq!(name(&s), None);
+    s.set_setting(&format!("signature:{a}"), &perso.to_string()).unwrap();
+    s.delete_signature(perso).unwrap();
+    assert_eq!(name(&s).as_deref(), Some("Pro"));
+
+    s.delete_account(a).unwrap();
+    assert_eq!(s.favourites(Some(a)).unwrap(), None);
+}

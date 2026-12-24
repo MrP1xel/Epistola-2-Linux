@@ -1,6 +1,7 @@
 //! Liste des messages : virtualisée, groupée par jour, mise à jour par différence.
 
 use crate::app::{Act, Msg};
+use crate::avatar::avatar;
 use crate::widgets::*;
 use epistola_core::parcel::{Badge, STEPS, Tone};
 use epistola_core::{Account, Category, MessageId, View, text};
@@ -19,6 +20,8 @@ struct Item {
     who: String,
     time: String,
     info: String,
+    /// Boîte qui a reçu le message, quand la liste en mélange plusieurs.
+    account: Option<Account>,
 }
 
 pub struct MessageList {
@@ -94,7 +97,7 @@ impl MessageList {
             let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
             let Some(data) = item.item().and_downcast::<glib::BoxedAnyObject>() else { return };
             let data = data.borrow::<Item>();
-            item.set_accessible_label(&format!("{}{}, {}, {}{}", if data.row.is_read { "" } else { "Non lu, " }, data.who, data.row.subject, data.time, data.row.parcel.as_ref().map_or(String::new(), |b| format!(", {}", b.text))));
+            item.set_accessible_label(&format!("{}{}, {}, {}{}", if data.row.is_read { "" } else { "Non lu, " }, data.who, data.row.subject, data.time, data.row.parcel.as_ref().map_or(String::new(), |b| format!(", {}", b.text)) + &data.account.as_ref().map_or(String::new(), |a| format!(", {}", a.short_label))));
             item.set_child(Some(&build_row(&data, &s, &sel, item)));
         });
         factory.connect_unbind(|_, item| {
@@ -175,7 +178,8 @@ impl MessageList {
                     row.from.display().to_owned()
                 };
                 let time = row.snoozed_until.filter(|t| *t > now).map_or_else(|| text::short_time(row.date, now), |t| text::full_time(t, now));
-                Item { info: info(&row, accounts, show_account), day: first.then_some(day), who, time, row }
+                let account = accounts.iter().find(|a| show_account && a.id == row.account_id).cloned();
+                Item { info: info(&row), account, day: first.then_some(day), who, time, row }
             })
             .collect();
         self.empty.set_label(empty);
@@ -257,8 +261,8 @@ fn ids(sel: &gtk::MultiSelection) -> Vec<MessageId> {
         .collect()
 }
 
-/// « Signalé · fil de 3 · gmail »
-fn info(r: &MessageRow, accounts: &[Account], show_account: bool) -> String {
+/// « Signalé · fil de 3 »
+fn info(r: &MessageRow) -> String {
     let mut parts = Vec::new();
     if r.is_flagged {
         parts.push("Signalé".to_owned());
@@ -275,10 +279,6 @@ fn info(r: &MessageRow, accounts: &[Account], show_account: bool) -> String {
     if let Some(c) = r.category.filter(|c| *c != Category::Primary) {
         parts.push(c.label().into());
     }
-    if show_account
-        && let Some(a) = accounts.iter().find(|a| a.id == r.account_id) {
-            parts.push(a.short_label.clone());
-        }
     parts.join(" · ")
 }
 
@@ -317,6 +317,12 @@ fn build_row(d: &Item, sender: &Sender<Msg>, selection: &gtk::MultiSelection, it
     top.append(&from);
     if r.has_attachment {
         top.append(&gtk::Image::builder().icon_name("mail-attachment-symbolic").pixel_size(13).css_classes(["meta"]).tooltip_text("Pièce jointe").build());
+    }
+    if let Some(a) = &d.account {
+        let chip = gtk::Box::builder().css_classes(["ep-chip"]).spacing(5).tooltip_text(format!("Reçu par {}", a.address)).build();
+        chip.append(&avatar(a, 18));
+        chip.append(&gtk::Label::builder().label(&a.short_label).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(12).build());
+        top.append(&chip);
     }
     top.append(&label(&d.time, &["info"]));
     texts.append(&top);

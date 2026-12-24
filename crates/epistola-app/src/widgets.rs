@@ -39,6 +39,10 @@ pub fn clear(b: &gtk::Box) {
     }
 }
 
+pub fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
+    if on { w.add_css_class(class) } else { w.remove_css_class(class) }
+}
+
 pub fn initials(name: &str) -> String {
     let mut words = name.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty());
     let first = words.next().and_then(|w| w.chars().next());
@@ -54,6 +58,9 @@ pub fn tint(w: &impl IsA<gtk::Widget>, color: &str) {
         return;
     }
     let class = format!("ep-tint-{}", hex.to_lowercase());
+    for old in w.css_classes().iter().filter(|c| c.starts_with("ep-tint-")) {
+        w.remove_css_class(old);
+    }
     w.add_css_class(&class);
     thread_local!(static KNOWN: std::cell::RefCell<std::collections::HashSet<String>> = Default::default());
     KNOWN.with_borrow_mut(|known| {

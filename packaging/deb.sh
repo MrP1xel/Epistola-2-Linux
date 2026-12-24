@@ -14,7 +14,9 @@ rm -rf "$out"
 mkdir -p "$root/DEBIAN"
 
 install -Dm755 -s target/release/epistola "$root/usr/bin/epistola2"
-install -Dm644 data/icons/scalable/apps/$id.svg -t "$root/usr/share/icons/hicolor/scalable/apps"
+for icon in data/icons/*x*/apps/$id.png; do
+    install -Dm644 "$icon" "$root/usr/share/icons/hicolor/${icon#data/icons/}"
+done
 install -Dm644 LICENSE "$root/usr/share/doc/epistola2/copyright"
 mkdir -p "$root/usr/share/applications"
 sed -e 's/^Exec=.*/Exec=epistola2/' -e 's/^Name=.*/Name=Epistola 2.0/' data/$id.desktop > "$root/usr/share/applications/$id.desktop"

@@ -4,7 +4,7 @@ use crate::list::MessageList;
 use crate::reader::{Options, Reader, message_menu};
 use crate::sidebar::{Sidebar, updated};
 use crate::widgets::*;
-use crate::{APP_ID, Paths, compose, dialogs, theme};
+use crate::{APP_ID, account, Paths, compose, dialogs, theme};
 use epistola_core::compose::{Draft, Original, ReplyKind, format_addresses, reply};
 use epistola_core::*;
 use epistola_store::{Action, Counts, ListQuery, MessageDetail, Store, Target, Undo, now};
@@ -95,6 +95,11 @@ pub enum Msg {
     AddAccount,
     RemoveAccount(AccountId),
     AccountsChanged,
+    /// Clic droit sur un compte ; `None` : « Toutes ».
+    AccountSettings(Option<AccountId>),
+    /// Nom, couleur ou image : rien à resynchroniser.
+    AccountEdited,
+    Signatures,
     SettingsChanged,
     Toast(String),
 }
@@ -263,6 +268,18 @@ impl Component for App {
     }
 }
 
+/// D'où vient le message à rédiger.
+#[derive(Clone, Copy)]
+enum From {
+    New,
+    /// Réponse déjà commencée dans le panneau de lecture.
+    Text,
+    /// Envoi annulé ou refusé : la signature y est déjà.
+    Unsent,
+    /// Brouillon enregistré.
+    Saved,
+}
+
 type Outcome = Result<(), epistola_sync::Error>;
 
 impl App {
@@ -428,12 +445,12 @@ impl App {
 
             Msg::New => {
                 let account = self.default_account();
-                self.compose(root, account, Draft::default(), None)?;
+                self.compose(root, account, Draft::default(), None, From::New)?;
             }
             Msg::Reply(kind) => {
                 if let Some(m) = self.detail()? {
                     let d = self.reply_draft(&m, kind)?;
-                    self.compose(root, m.row.account_id, d, None)?;
+                    self.compose(root, m.row.account_id, d, None, From::New)?;
                 }
             }
             Msg::ExpandReply => {
@@ -441,13 +458,14 @@ impl App {
                     let mut d = self.reply_draft(&m, ReplyKind::Sender)?;
                     d.body = format!("{}{}", w.reader.reply.text(), d.body);
                     w.reader.clear_reply();
-                    self.compose(root, m.row.account_id, d, None)?;
+                    self.compose(root, m.row.account_id, d, None, From::Text)?;
                 }
             }
             Msg::QuickReply(text) => {
                 if let Some(m) = self.detail()? {
                     let mut d = self.reply_draft(&m, ReplyKind::Sender)?;
                     d.body = format!("{text}{}", d.body);
+                    self.sign(m.row.account_id, &mut d)?;
                     self.send(w, m.row.account_id, d, None)?;
                     w.reader.clear_reply();
                 }
@@ -455,13 +473,13 @@ impl App {
             Msg::Send { account, draft, draft_id } => {
                 if let Err(e) = self.send(w, account, (*draft).clone(), draft_id.clone()) {
                     // Le texte ne doit jamais être perdu : la fenêtre revient.
-                    self.compose(root, account, *draft, draft_id)?;
+                    self.compose(root, account, *draft, draft_id, From::Unsent)?;
                     return Err(e);
                 }
             }
             Msg::UndoSend { pending, account, draft, draft_id } => {
                 if self.store.borrow_mut().cancel_pending(pending)? {
-                    self.compose(root, account, *draft, draft_id)?;
+                    self.compose(root, account, *draft, draft_id, From::Unsent)?;
                 } else {
                     self.toast(w, "Trop tard, le message est parti");
                 }
@@ -484,7 +502,13 @@ impl App {
             Msg::Quit => {
                 // Passe par la fermeture pour garder la taille de la fenêtre.
                 root.close();
-                relm4::main_application().quit();
+                let app = relm4::main_application();
+                // Chaque message en cours s'enregistre ; un seul refus suffit à rester ouvert.
+                let writing = |x: &gtk::Window| x != root.upcast_ref::<gtk::Window>() && x.is_visible();
+                app.windows().iter().filter(|x| writing(x)).for_each(|x| x.close());
+                if !app.windows().iter().any(writing) {
+                    app.quit();
+                }
             }
             Msg::Tick => {
                 let today = chrono::Local::now().date_naive();
@@ -545,7 +569,20 @@ impl App {
                     dialogs::snooze(root, &self.sender);
                 }
             }
-            Msg::Preferences => dialogs::preferences(root, &self.store, &self.sender),
+            Msg::Preferences => dialogs::preferences(root, &self.store, None, &self.sender),
+            Msg::Signatures => {
+                root.present();
+                dialogs::preferences(root, &self.store, Some("signatures"), &self.sender);
+            }
+            Msg::AccountSettings(id) => {
+                let account = id.map(|id| self.store.borrow().account(id)).transpose()?;
+                let labels: Vec<String> = self.store.borrow().counts(id)?.labels.into_iter().map(|l| l.0).collect();
+                account::settings(root, &self.store, account, &labels, self.paths.avatars(), &self.sender);
+            }
+            Msg::AccountEdited => {
+                self.accounts = self.store.borrow().accounts()?;
+                self.refresh(w);
+            }
             Msg::Shortcuts => dialogs::shortcuts(root),
             Msg::AddAccount => dialogs::add_account(root, &self.store, &self.secrets, &self.sender),
             Msg::RemoveAccount(id) => {
@@ -558,6 +595,7 @@ impl App {
                         tracing::warn!("mot de passe non effacé du trousseau : {e}");
                     }
                 });
+                crate::avatar::forget(account.avatar.as_deref(), &self.paths.avatars());
                 let cache = self.paths.cache.join(id.to_string());
                 if cache.is_dir() {
                     std::fs::remove_dir_all(cache)?;
@@ -619,8 +657,9 @@ impl App {
             Ok(c) => self.counts = c,
             Err(e) => tracing::error!("{e}"),
         }
+        let favourites = self.store.borrow().favourites(self.account).unwrap_or_default();
         w.list.set_unread(&self.counts.categories);
-        w.sidebar.update(&self.accounts, self.account, &self.view, !self.search.is_empty(), &self.counts);
+        w.sidebar.update(&self.accounts, self.account, &self.view, !self.search.is_empty(), &self.counts, favourites.as_deref());
         w.sidebar.set_status(&self.accounts, &self.states, self.last_sync);
         self.set_status(w, None);
         self.refresh_list(w);
@@ -870,17 +909,28 @@ impl App {
         Ok(d)
     }
 
-    fn compose(&self, root: &adw::ApplicationWindow, account: AccountId, draft: Draft, draft_id: Option<String>) -> Outcome {
+    fn compose(&self, root: &adw::ApplicationWindow, account: AccountId, mut draft: Draft, draft_id: Option<String>, from: From) -> Outcome {
         if self.accounts.is_empty() {
             return Err(epistola_sync::Error::Refused("Ajoute d'abord un compte".into()));
         }
-        compose::open(root, &self.store, self.paths.outbox(), &self.sender, compose::Start { account, draft, draft_id });
+        if matches!(from, From::New | From::Text) {
+            self.sign(account, &mut draft)?;
+        }
+        let unsaved = matches!(from, From::Text | From::Unsent);
+        compose::open(root, &self.store, self.paths.outbox(), &self.sender, compose::Start { account, draft, draft_id, unsaved });
+        Ok(())
+    }
+
+    fn sign(&self, account: AccountId, draft: &mut Draft) -> Outcome {
+        if let Some(s) = self.store.borrow().default_signature(account)? {
+            draft.body = signature::replace(&draft.body, Some(&s.body));
+        }
         Ok(())
     }
 
     fn resume_draft(&self, root: &adw::ApplicationWindow, m: &MessageDetail) -> Outcome {
         let (draft, id) = epistola_sync::read_draft(&self.store.borrow(), m.row.id, &self.paths.cache)?;
-        self.compose(root, m.row.account_id, draft, id)
+        self.compose(root, m.row.account_id, draft, id, From::Saved)
     }
 
     fn send(&mut self, w: &mut Widgets, account: AccountId, draft: Draft, draft_id: Option<String>) -> Outcome {
@@ -1020,7 +1070,7 @@ impl App {
             let to = uri[7..].split('?').next().unwrap_or("");
             let to = glib::Uri::unescape_string(to, None::<&str>).map(|s| s.to_string()).unwrap_or_default();
             let draft = Draft { to: epistola_core::compose::parse_addresses(&to).unwrap_or_default(), ..Default::default() };
-            if let Err(e) = self.compose(root, self.default_account(), draft, None) {
+            if let Err(e) = self.compose(root, self.default_account(), draft, None, From::New) {
                 self.sender.emit(Msg::Toast(e.to_string()));
             }
             return;

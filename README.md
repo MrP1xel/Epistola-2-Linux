@@ -23,7 +23,7 @@ Pour l'avoir dans le menu des applications :
 
 ```sh
 install -Dm644 data/io.github.mrp1xel.Epistola2.desktop -t ~/.local/share/applications
-install -Dm644 data/icons/scalable/apps/io.github.mrp1xel.Epistola2.svg -t ~/.local/share/icons/hicolor/scalable/apps
+install -Dm644 data/icons/256x256/apps/io.github.mrp1xel.Epistola2.png -t ~/.local/share/icons/hicolor/256x256/apps
 ```
 
 `epistola --demo` ouvre l'application avec de faux messages, sans toucher à tes données.
@@ -52,15 +52,17 @@ Le courrier est dans `~/.local/share/epistola2` et `~/.cache/epistola2`.
 - Rédaction en Markdown léger, brouillons enregistrés tout seuls, annulation d'envoi pendant 5 secondes
 - Vidéos YouTube et cartes Google Maps affichées sous le message. `gstreamer1.0-libav` est nécessaire pour les vidéos. Les réglages permettent de ne les charger que sur demande.
 - Images distantes bloquées par défaut, HTML nettoyé, scripts coupés
+- Signatures : une globale ou une par compte, mise d'office dans le message, et changeable dans la fenêtre de rédaction
+- Clic droit sur un compte : nom, couleur, image ou icône, signature et favoris. La vue « Toutes » montre quelle boîte a reçu chaque message.
 - Raccourcis clavier : `Ctrl+?` donne la liste
 
 ## Pas encore fait
 
 - Connexion Google par navigateur (OAuth2)
 - Paquet Flatpak
-- Signatures, règles de tri personnalisées, carnet d'adresses CardDAV, chiffrement PGP
+- Règles de tri personnalisées, carnet d'adresses CardDAV, chiffrement PGP
 
-La synchronisation est testée sur un serveur Dovecot local. Elle ne l'a pas encore été sur Gmail ni chez un hébergeur réel : garde ton client habituel à côté pour les premiers essais.
+La synchronisation est testée sur un serveur Dovecot local. Elle n'a presque pas servi sur de vrais comptes : garde ton client habituel à côté pour les premiers essais.
 
 ## Code
 
@@ -76,4 +78,4 @@ cargo test                                          # rapide, sans réseau
 cargo test -p epistola-sync -- --include-ignored    # demande dovecot-imapd
 ```
 
-Licence GPL-3.0 ou ultérieure.
+Licence GPL-3.0 ou ultérieure. Les icônes de comptes viennent de Material Design Icons (voir `data/icons/LICENCES.md`).

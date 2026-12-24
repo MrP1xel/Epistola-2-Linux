@@ -74,6 +74,8 @@ pub struct Account {
     pub display_name: Option<String>,
     pub short_label: String,
     pub color: String,
+    /// « icon:… », « image:… » ou « file:… » ; `None` : l'initiale du nom.
+    pub avatar: Option<String>,
     pub imap_host: String,
     pub imap_port: u16,
     pub imap_security: Security,
@@ -160,6 +162,35 @@ pub enum View {
 pub const LABEL_KEEP: &str = "A CONSERVER";
 
 impl View {
+    /// Dossiers et vues fixes, dans l'ordre de la colonne de gauche.
+    pub const FOLDERS: [View; 10] = [
+        View::Inbox, View::Vip, View::Flagged, View::Sent, View::Drafts, View::Trash, View::Archive, View::Spam, View::Reminders, View::All,
+    ];
+    pub const SMART: [View; 5] = [View::Today, View::Unread, View::Parcels, View::Invoices, View::ToKeep];
+
+    /// Nom stable, pour les réglages.
+    pub fn key(&self) -> String {
+        match self {
+            View::Inbox => "inbox",
+            View::Vip => "vip",
+            View::Flagged => "flagged",
+            View::Sent => "sent",
+            View::Drafts => "drafts",
+            View::Archive => "archive",
+            View::All => "all",
+            View::Trash => "trash",
+            View::Spam => "spam",
+            View::Reminders => "reminders",
+            View::Today => "today",
+            View::Unread => "unread",
+            View::Parcels => "parcels",
+            View::Invoices => "invoices",
+            View::ToKeep => "to-keep",
+            View::Label(name) => return format!("label:{name}"),
+        }
+        .to_owned()
+    }
+
     pub fn title(&self) -> String {
         match self {
             View::Inbox => "Boîte de réception",

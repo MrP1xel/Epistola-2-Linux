@@ -33,7 +33,10 @@ const PROMO_HTML: &str = "<h2>Les offres du jour</h2><p>Sélection du jour : sto
 
 pub fn fill(store: &mut Store, dir: &std::path::Path) -> epistola_store::Result<()> {
     let mut accounts = Vec::new();
-    for (label, gmail) in [("gmail", true), ("perso", false), ("pro", false)] {
+    let personal = store.add_signature("Personnelle", "Camille")?;
+    store.add_signature("Travail", "**Camille Martin**\nAtelier Demo\n01 23 45 67 89")?;
+    store.set_setting("signature", &personal.to_string())?;
+    for (label, gmail, avatar) in [("gmail", true, "icon:home"), ("perso", false, "image:montagne"), ("pro", false, "icon:work")] {
         let host = || ("localhost".to_owned(), 143, Security::Plain);
         let id = store.add_account(&NewAccount {
             address: format!("moi@{label}.test"),
@@ -46,6 +49,8 @@ pub fn fill(store: &mut Store, dir: &std::path::Path) -> epistola_store::Result<
             is_gmail: gmail,
             secret_ref: None,
         })?;
+        let account = store.account(id)?;
+        store.customize_account(&epistola_core::Account { avatar: Some(avatar.into()), ..account })?;
         for (path, name, role) in [
             ("INBOX", "INBOX", FolderRole::Inbox), ("Sent", "Envoyés", FolderRole::Sent), ("Drafts", "Brouillons", FolderRole::Drafts),
             ("Trash", "Corbeille", FolderRole::Trash), ("Junk", "Pourriel", FolderRole::Spam),

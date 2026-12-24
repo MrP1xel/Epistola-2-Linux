@@ -105,6 +105,16 @@ pub fn preview(headers: &[u8], partial_body: &[u8]) -> String {
         raw.extend_from_slice(b"\r\n");
     }
     raw.extend_from_slice(partial_body);
+    // Sans ses séparateurs de fin, une partie coupée en route resterait encodée.
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let boundaries: Vec<&str> = text
+        .match_indices("oundary=")
+        .map(|(i, m)| &text[i + m.len()..])
+        .filter_map(|b| b.strip_prefix('"').map_or_else(|| b.split([';', '\r', '\n', ' ']).next(), |b| b.split('"').next()))
+        .collect();
+    for b in boundaries.iter().rev() {
+        raw.extend_from_slice(format!("\r\n--{b}--\r\n").as_bytes());
+    }
     MessageParser::default().parse(&raw).map(|m| text::snippet(&plain_text(&m), 160)).unwrap_or_default()
 }
 
@@ -214,6 +224,13 @@ pub fn html_text(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_truncated_part_is_still_decoded() {
+        let head = b"Content-Type: multipart/mixed; boundary=\"ext\"\r\n\r\n";
+        let body = b"--ext\r\nContent-Type: multipart/alternative; boundary=in1\r\n\r\n--in1\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nVotre bo=C3=AEte est pr=\r\n=C3=AAte et la sui";
+        assert_eq!(preview(head, body), "Votre bo\u{ee}te est pr\u{ea}te et la sui");
+    }
 
     const NESTED: &str = "From: =?ISO-8859-1?Q?H=E9l=E8ne?= <h@exemple.test>\r\nTo: a@b.test, B <c@d.test>\r\n\
 Subject: =?utf-8?B?UsOpdW5pb24=?=\r\nMessage-ID: <3@x>\r\nReferences: <1@x> <2@x>\r\nIn-Reply-To: <2@x>\r\n\

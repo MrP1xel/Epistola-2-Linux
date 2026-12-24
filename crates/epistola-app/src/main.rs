@@ -1,4 +1,6 @@
+mod account;
 mod app;
+mod avatar;
 mod badge;
 mod compose;
 mod demo;
@@ -24,6 +26,10 @@ pub struct Paths {
 }
 
 impl Paths {
+    pub fn avatars(&self) -> PathBuf {
+        self.data.join("avatars")
+    }
+
     pub fn outbox(&self) -> PathBuf {
         self.data.join("outbox")
     }

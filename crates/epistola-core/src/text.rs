@@ -73,6 +73,32 @@ pub fn snippet(body: &str, max_chars: usize) -> String {
     out
 }
 
+/// Répare un extrait enregistré avec son encodage (« bo=C3=AEte », « utilis= é »).
+pub fn unquote(s: &str) -> String {
+    let mut out = Vec::with_capacity(s.len());
+    let bytes = s.as_bytes();
+    let hex = |b: u8| char::from(b).to_digit(16).filter(|_| !b.is_ascii_lowercase()).map(|d| d as u8);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'=' {
+            if let (Some(a), Some(b)) = (bytes.get(i + 1).and_then(|b| hex(*b)), bytes.get(i + 2).and_then(|b| hex(*b))) {
+                out.push(a << 4 | b);
+                i += 3;
+                continue;
+            }
+            // Coupure de ligne de l'encodage.
+            if bytes.get(i + 1) == Some(&b' ') {
+                i += 2;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    // Une suite coupée en plein caractère n'a pas à s'afficher.
+    String::from_utf8_lossy(&out).trim_end_matches('\u{fffd}').split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 const MONTHS: [&str; 12] = [
     "janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre",
     "octobre", "novembre", "décembre",
@@ -142,6 +168,11 @@ pub fn human_size(bytes: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stored_encoding_is_repaired() {
+        assert_eq!(unquote("Infomaniak =C2=A0 Bienvenue sur votre bo=C3=AEte ! Cloudflare= user"), "Infomaniak Bienvenue sur votre boîte ! Cloudflareuser");
+    }
 
     #[test]
     fn subject_prefixes_are_removed() {

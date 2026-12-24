@@ -131,7 +131,9 @@ pub fn format_addresses(list: &[Address]) -> String {
 
 /// Markdown léger vers HTML. Le HTML tapé à la main reste du texte.
 pub fn markdown_to_html(body: &str) -> String {
-    let events = Parser::new_ext(body, Options::ENABLE_STRIKETHROUGH).map(|e| match e {
+    // Collée au texte, la ligne « -- » d'une signature en ferait un titre.
+    let body = body.replace("\n-- \n", "\n\n-- \n");
+    let events = Parser::new_ext(&body, Options::ENABLE_STRIKETHROUGH).map(|e| match e {
         Event::Html(t) | Event::InlineHtml(t) => Event::Text(t),
         // Un retour à la ligne dans un mail est voulu.
         Event::SoftBreak => Event::HardBreak,
@@ -182,6 +184,12 @@ mod tests {
         assert_eq!(parse_addresses(&format_addresses(&l)).unwrap(), l);
         assert_eq!(parse_addresses("a@b.fr, nope"), Err("nope".into()));
         assert!(parse_addresses("a@b.fr\nBcc: x@y.fr").is_err());
+    }
+
+    #[test]
+    fn signature_delimiter_is_not_a_heading() {
+        let html = markdown_to_html("À demain\n-- \nCamille");
+        assert!(!html.contains("<h2") && html.contains("--<br"), "{html}");
     }
 
     #[test]

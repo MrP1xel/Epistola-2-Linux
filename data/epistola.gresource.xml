@@ -2,10 +2,51 @@
 <gresources>
   <gresource prefix="/io/github/mrp1xel/Epistola2">
     <file>style.css</file>
-    <file>icons/scalable/actions/epistola-inbox-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-archive-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-bank-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-book-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-code-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-coffee-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-family-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-game-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-health-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-heart-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-home-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-key-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-mail-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-music-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-nature-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-pet-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-photo-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-rocket-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-school-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-shop-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-sport-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-star-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-tools-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-travel-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-work-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-avatar-world-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-bookmark-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-flag-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-inbox-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-receipt-symbolic.svg</file>
-    <file>icons/scalable/apps/io.github.mrp1xel.Epistola2.svg</file>
+    <file>icons/48x48/apps/io.github.mrp1xel.Epistola2.png</file>
+    <file>icons/64x64/apps/io.github.mrp1xel.Epistola2.png</file>
+    <file>icons/128x128/apps/io.github.mrp1xel.Epistola2.png</file>
+    <file>icons/256x256/apps/io.github.mrp1xel.Epistola2.png</file>
+    <file>avatars/ballon.png</file>
+    <file>avatars/cachet.png</file>
+    <file>avatars/cafe.png</file>
+    <file>avatars/chat.png</file>
+    <file>avatars/chien.png</file>
+    <file>avatars/desert.png</file>
+    <file>avatars/fleur.png</file>
+    <file>avatars/foret.png</file>
+    <file>avatars/mer.png</file>
+    <file>avatars/montagne.png</file>
+    <file>avatars/nuit.png</file>
+    <file>avatars/renard.png</file>
+    <file>avatars/ville.png</file>
   </gresource>
 </gresources>

@@ -6,7 +6,12 @@ use epistola_core::{Account, AccountId, AccountState, View};
 use epistola_store::Counts;
 use relm4::Sender;
 use relm4::gtk::{self, prelude::*};
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
+
+/// Favoris, boîtes intelligentes, étiquettes, autres dossiers ; la couleur ne sert qu'aux étiquettes.
+type Shape = [Vec<(View, String)>; 4];
 
 pub struct Sidebar {
     pub root: gtk::Box,
@@ -16,13 +21,16 @@ pub struct Sidebar {
     retry: gtk::Button,
     rows: Vec<(View, gtk::Button, gtk::Label)>,
     /// Structure affichée : on ne reconstruit que si elle change.
-    shape: Vec<(View, String)>,
+    shape: Shape,
+    /// « Autres dossiers », repliés au départ.
+    others: Option<gtk::ToggleButton>,
+    others_open: Rc<Cell<bool>>,
     account_buttons: Vec<(Option<AccountId>, gtk::Button, gtk::Label)>,
     account_shape: Vec<Account>,
     sender: Sender<Msg>,
 }
 
-fn icon(view: &View) -> &'static str {
+pub fn icon(view: &View) -> &'static str {
     match view {
         View::Inbox => "epistola-inbox-symbolic",
         View::Vip => "starred-symbolic",
@@ -38,7 +46,7 @@ fn icon(view: &View) -> &'static str {
         View::Unread => "mail-unread-symbolic",
         View::Parcels => "package-x-generic-symbolic",
         View::Invoices => "epistola-receipt-symbolic",
-        View::ToKeep | View::Label(_) => "user-bookmarks-symbolic",
+        View::ToKeep | View::Label(_) => "epistola-bookmark-symbolic",
     }
 }
 
@@ -72,12 +80,12 @@ impl Sidebar {
         root.append(&foot);
 
         Self {
-            root, accounts, nav, status, retry, rows: Vec::new(), shape: Vec::new(),
+            root, accounts, nav, status, retry, rows: Vec::new(), shape: Shape::default(), others: None, others_open: Rc::default(),
             account_buttons: Vec::new(), account_shape: Vec::new(), sender: sender.clone(),
         }
     }
 
-    pub fn update(&mut self, accounts: &[Account], active: Option<AccountId>, view: &View, searching: bool, counts: &Counts) {
+    pub fn update(&mut self, accounts: &[Account], active: Option<AccountId>, view: &View, searching: bool, counts: &Counts, favourites: Option<&[String]>) {
         if self.account_shape != accounts || self.account_buttons.is_empty() {
             self.build_accounts(accounts);
         }
@@ -88,20 +96,35 @@ impl Sidebar {
             badge.set_label(&if n > 99 { "99+".into() } else { n.to_string() });
             set_class(button, "active", *id == active);
             let name = id.and_then(|id| accounts.iter().find(|a| a.id == id)).map_or("Toutes les boîtes", |a| a.address.as_str());
-            button.set_tooltip_text(Some(name));
+            button.set_tooltip_text(Some(&format!("{name}\nClic droit : paramètres")));
             button.update_property(&[gtk::accessible::Property::Label(&format!("{name}, {n} non lus"))]);
         }
 
-        let mut shape: Vec<(View, String)> = [View::Inbox, View::Vip, View::Flagged, View::Sent, View::Drafts, View::Trash].map(|v| (v, String::new())).into();
-        // Présents seulement quand ils servent, pour garder la colonne des maquettes.
-        for v in [View::Archive, View::Spam, View::Reminders] {
-            if *view == v || counts.views.get(&v).is_some_and(|n| *n > 0) {
-                shape.push((v, String::new()));
+        let labels = || counts.labels.iter().map(|(name, color, _)| (View::Label(name.clone()), color.clone()));
+        let fixed = |v: &View| (v.clone(), String::new());
+        let shape: Shape = match favourites {
+            None => {
+                // Présents seulement quand ils servent, pour garder la colonne des maquettes.
+                let useful = |v: &&View| !matches!(v, View::Archive | View::Spam | View::Reminders) || *v == view || counts.views.get(v).is_some_and(|n| *n > 0);
+                [View::FOLDERS.iter().filter(useful).map(fixed).collect(), View::SMART.iter().map(fixed).collect(), labels().collect(), Vec::new()]
+            }
+            Some(keys) => {
+                let chosen = |v: &View| *v == View::Inbox || keys.contains(&v.key());
+                let all = View::FOLDERS.iter().chain(&View::SMART).map(fixed).chain(labels());
+                [
+                    all.filter(|(v, _)| chosen(v)).collect(),
+                    View::SMART.iter().filter(|v| !chosen(v)).map(fixed).collect(),
+                    labels().filter(|(v, _)| !chosen(v)).collect(),
+                    View::FOLDERS.iter().filter(|v| !chosen(v)).map(fixed).collect(),
+                ]
+            }
+        };
+        if shape[3].iter().any(|(v, _)| v == view) {
+            self.others_open.set(true);
+            if let Some(b) = &self.others {
+                b.set_active(true);
             }
         }
-        shape.push((View::All, String::new()));
-        shape.extend([View::Today, View::Unread, View::Parcels, View::Invoices, View::ToKeep].map(|v| (v, String::new())));
-        shape.extend(counts.labels.iter().map(|(name, color, _)| (View::Label(name.clone()), color.clone())));
         if shape != self.shape {
             self.build_nav(shape);
         }
@@ -163,10 +186,7 @@ impl Sidebar {
         let avatar = gtk::CenterBox::builder().css_classes(["ep-avatar", "ep-all"]).center_widget(&all).build();
         self.account_button(None, "Toutes", &avatar);
         for a in accounts {
-            let letter = a.display_name.as_deref().unwrap_or(&a.address);
-            let avatar = gtk::CenterBox::builder().css_classes(["ep-avatar"]).center_widget(&gtk::Label::new(Some(&initials(letter).chars().take(1).collect::<String>()))).build();
-            tint(&avatar, &a.color);
-            self.account_button(Some(a.id), &a.short_label, &avatar);
+            self.account_button(Some(a.id), &a.short_label, &crate::avatar::avatar(a, 44));
         }
         let add = gtk::Button::builder().css_classes(["ep-account"]).tooltip_text("Ajouter un compte").build();
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
@@ -188,38 +208,58 @@ impl Sidebar {
         content.append(&gtk::Label::builder().label(name).css_classes(["ep-name"]).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(10).build());
         let button = gtk::Button::builder().css_classes(["ep-account"]).child(&content).build();
         on_click(&button, &self.sender, move || Msg::SelectAccount(id));
+        let s = self.sender.clone();
+        crate::account::on_secondary(&button, move || s.emit(Msg::AccountSettings(id)));
         self.accounts.append(&button);
         self.account_buttons.push((id, button, badge));
     }
 
-    fn build_nav(&mut self, shape: Vec<(View, String)>) {
+    fn build_nav(&mut self, shape: Shape) {
         clear(&self.nav);
         self.rows.clear();
-        for (view, color) in &shape {
-            match view {
-                View::Inbox => self.nav.append(&label("FAVORIS", &["ep-section"])),
-                View::Today => self.nav.append(&label("BOÎTES INTELLIGENTES", &["ep-section"])),
-                View::Label(_) if !self.rows.iter().any(|(v, ..)| matches!(v, View::Label(_))) => self.nav.append(&label("ÉTIQUETTES", &["ep-section"])),
-                _ => {}
+        self.others = None;
+        for (title, views) in ["FAVORIS", "BOÎTES INTELLIGENTES", "ÉTIQUETTES", "AUTRES DOSSIERS"].into_iter().zip(&shape) {
+            if views.is_empty() {
+                continue;
             }
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 13);
-            if let View::Label(_) = view {
-                let swatch = gtk::Box::builder().css_classes(["ep-swatch"]).valign(gtk::Align::Center).build();
-                tint(&swatch, color);
-                row.append(&swatch);
+            let mut to = self.nav.clone();
+            if title == "AUTRES DOSSIERS" {
+                let head = gtk::ToggleButton::builder().css_classes(["ep-section", "ep-others"]).active(self.others_open.get()).build();
+                let content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                content.append(&label(title, &[]));
+                content.append(&gtk::Image::from_icon_name("pan-down-symbolic"));
+                head.set_child(Some(&content));
+                self.nav.append(&head);
+                to = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                let revealer = gtk::Revealer::builder().child(&to).build();
+                head.bind_property("active", &revealer, "reveal-child").sync_create().build();
+                let open = self.others_open.clone();
+                head.connect_toggled(move |h| open.set(h.is_active()));
+                self.nav.append(&revealer);
+                self.others = Some(head);
             } else {
-                row.append(&gtk::Image::from_icon_name(icon(view)));
+                self.nav.append(&label(title, &["ep-section"]));
             }
-            let name = ellipsis(&view.title(), &[]);
-            name.set_hexpand(true);
-            row.append(&name);
-            let count = label("", &["ep-count"]);
-            row.append(&count);
-            let button = gtk::Button::builder().css_classes(["ep-nav"]).child(&row).build();
-            let v = view.clone();
-            on_click(&button, &self.sender, move || Msg::SelectView(v.clone()));
-            self.nav.append(&button);
-            self.rows.push((view.clone(), button, count));
+            for (view, color) in views {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 13);
+                if let View::Label(_) = view {
+                    let swatch = gtk::Box::builder().css_classes(["ep-swatch"]).valign(gtk::Align::Center).build();
+                    tint(&swatch, color);
+                    row.append(&swatch);
+                } else {
+                    row.append(&gtk::Image::from_icon_name(icon(view)));
+                }
+                let name = ellipsis(&view.title(), &[]);
+                name.set_hexpand(true);
+                row.append(&name);
+                let count = label("", &["ep-count"]);
+                row.append(&count);
+                let button = gtk::Button::builder().css_classes(["ep-nav"]).child(&row).build();
+                let v = view.clone();
+                on_click(&button, &self.sender, move || Msg::SelectView(v.clone()));
+                to.append(&button);
+                self.rows.push((view.clone(), button, count));
+            }
         }
         self.shape = shape;
     }
@@ -232,8 +272,4 @@ pub fn updated(last: Option<i64>) -> String {
         Some(n) if n < 60 => format!("Mis à jour il y a {n} min"),
         Some(n) => format!("Mis à jour il y a {} h", n / 60),
     }
-}
-
-fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
-    if on { w.add_css_class(class) } else { w.remove_css_class(class) }
 }

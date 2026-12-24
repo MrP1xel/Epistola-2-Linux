@@ -430,7 +430,7 @@ fn remove_row(title: &str, subtitle: &str, tooltip: &str, on_remove: impl Fn() +
     row
 }
 
-pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, sender: &Sender<Msg>) {
+pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, page_name: Option<&str>, sender: &Sender<Msg>) {
     let dialog = adw::PreferencesDialog::builder().title("Réglages").build();
     let page = adw::PreferencesPage::builder().title("Général").icon_name("emblem-system-symbolic").build();
 
@@ -439,14 +439,14 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, sender: &Send
         let host = if a.from_system() { format!("Compte du système · {}", a.imap_host) } else { a.imap_host.clone() };
         let row = adw::ActionRow::builder().title(glib::markup_escape_text(&a.address)).subtitle(glib::markup_escape_text(&host)).build();
         let b = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Retirer ce compte").valign(gtk::Align::Center).css_classes(["flat"]).build();
-        let body = if a.from_system() {
-            "Le courrier local est effacé de cet ordinateur. Le compte reste dans les Comptes en ligne du système, et rien n'est supprimé sur le serveur."
-        } else {
-            "Le courrier local et le mot de passe enregistré sont effacés de cet ordinateur. Rien n'est supprimé sur le serveur."
-        };
-        let (s, d, id, addr) = (sender.clone(), dialog.clone(), a.id, a.address.clone());
-        b.connect_clicked(move |_| {
-            confirm(&d, &format!("Retirer {addr} ?"), body, "Retirer", &s, move || Msg::RemoveAccount(id));
+        let (s, d, id, addr, system) = (sender.clone(), dialog.clone(), a.id, a.address.clone(), a.from_system());
+        b.connect_clicked(move |_| crate::account::remove_account(&d, id, &addr, system, &s));
+        row.add_prefix(&crate::avatar::avatar(&a, 32));
+        row.set_activatable(true);
+        let (s, d) = (sender.clone(), dialog.clone());
+        row.connect_activated(move |_| {
+            d.close();
+            s.emit(Msg::AccountSettings(Some(id)));
         });
         row.add_suffix(&b);
         accounts.add(&row);
@@ -477,6 +477,7 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, sender: &Send
     mail.add(&players);
     page.add(&mail);
     dialog.add(&page);
+    dialog.add(&crate::account::signatures_page(&dialog, store));
 
     let sorting = adw::PreferencesPage::builder().title("Classement").icon_name("user-bookmarks-symbolic").build();
     let rules = adw::PreferencesGroup::builder().title("Règles apprises").description("Créées seulement quand tu l'acceptes après avoir reclassé un message.").build();
@@ -555,6 +556,9 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, sender: &Send
     }
     sync.add(&failed);
     dialog.add(&sync);
+    if let Some(name) = page_name {
+        dialog.set_visible_page_name(name);
+    }
     dialog.present(Some(parent));
 }
 

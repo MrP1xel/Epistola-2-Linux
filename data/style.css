@@ -23,6 +23,10 @@
 .ep-account { background: none; box-shadow: none; border: none; padding: 4px 0; min-width: 54px; border-radius: 10px; font-size: 11.5px; font-weight: normal; color: @ep_text; }
 .ep-account:hover { background: @ep_hover; }
 .ep-avatar { border-radius: 999px; min-width: 44px; min-height: 44px; color: #fff; font-weight: bold; font-size: 18px; margin: 3px; }
+.ep-avatar.small, .ep-avatar.medium, .ep-avatar.large { min-width: 0; min-height: 0; }
+.ep-avatar.small { font-size: 10px; margin: 0; }
+.ep-avatar.large { font-size: 34px; margin: 0; }
+.epistola .ep-avatar image, .ep-pick .ep-avatar image { color: inherit; }
 .ep-account .ep-ring { border-radius: 999px; border: 2.5px solid transparent; }
 .ep-account.active .ep-ring { border-color: @ep_wax; }
 .ep-account.active .ep-name { color: @ep_link; font-weight: bold; }
@@ -36,6 +40,9 @@
 .ep-nav .ep-count { color: @ep_muted; font-size: 13px; }
 .ep-nav.active { background: @ep_wax; color: @ep_on_wax; font-weight: 600; }
 .ep-nav.active image, .ep-nav.active .ep-count { color: @ep_on_wax; }
+.ep-others { background: none; box-shadow: none; border: none; min-height: 0; }
+.ep-others image { -gtk-icon-transform: rotate(-90deg); transition: -gtk-icon-transform 120ms; }
+.ep-others:checked image { -gtk-icon-transform: none; }
 .ep-swatch { border-radius: 4px; min-width: 14px; min-height: 14px; }
 .ep-foot { border-top: 1px solid @ep_line; margin: 0 16px; padding: 12px 0; font-size: 12px; color: @ep_muted; }
 .ep-foot button { color: @ep_muted; font-weight: 600; }
@@ -70,6 +77,11 @@
 .ep-parcel.late .reached { background: #D13B2E; }
 .ep-parcel.cancelled { background: #E9E9E9; border-color: #C4C4C4; }
 .ep-row .ep-parcel.cancelled label, .ep-list > row:selected .ep-row .ep-parcel.cancelled label { color: #444444; }
+/* Boîte qui a reçu le message, dans la vue « Toutes ». */
+.ep-chip { background: @ep_file; border: 1px solid @ep_line; border-radius: 999px; padding: 1px 8px 1px 2px; }
+.ep-row .ep-chip > label, .ep-list > row:selected .ep-row .ep-chip > label { color: @ep_text; font-size: 11.5px; font-weight: 600; }
+.ep-row .ep-chip .ep-avatar label, .ep-list > row:selected .ep-row .ep-chip .ep-avatar label { color: #fff; }
+.ep-list > row:selected .ep-row .ep-chip .ep-avatar image { color: #fff; }
 .ep-dot { border-radius: 999px; min-width: 10px; min-height: 10px; background: @ep_wax; }
 .ep-list > row:selected .ep-row { background: @ep_wax; color: @ep_on_wax; }
 .ep-list > row:selected .ep-row label { color: @ep_on_wax; }
@@ -108,9 +120,27 @@
 
 .ep-status { background: @ep_bar_end; border-top: 1px solid @ep_line; color: @ep_muted; font-size: 12px; min-height: 28px; padding: 0 18px; }
 
-/* Rédaction */
-.ep-compose { background: @ep_list; color: @ep_text; }
+/* Paramètres d'un compte */
+.ep-pick { background: none; box-shadow: none; border: 2.5px solid transparent; border-radius: 999px; padding: 0; min-width: 0; min-height: 0; }
+.ep-pick:hover { background: @ep_hover; }
+.ep-pick.active { border-color: @ep_wax; }
+.ep-color { border-radius: 999px; min-width: 26px; min-height: 26px; margin: 4px; }
+
+@define-color ep_paper mix(@ep_list, #fff, .06);
+/* Rédaction : une fenêtre à part, reconnaissable même sans ombre portée. */
+.ep-compose-window { border-radius: 14px; box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 14px 44px 8px rgba(0,0,0,.45); }
+.ep-compose { background: @ep_paper; color: @ep_text; border: 2px solid @ep_wax; border-radius: 14px; }
+.ep-compose-window.maximized .ep-compose { border: none; border-radius: 0; }
+.ep-compose-bar { background: @ep_wax; color: @ep_on_wax; min-height: 54px; box-shadow: none; }
+.ep-compose-bar:backdrop { background: shade(@ep_wax, .82); }
+.ep-compose-bar .title { font-size: 16px; }
+.ep-compose-bar button { color: @ep_on_wax; }
+.ep-compose-bar button:hover { background: rgba(255,255,255,.16); }
+.ep-compose-bar windowcontrols button image { background: rgba(255,255,255,.18); color: @ep_on_wax; }
+.ep-compose-bar .ep-send { background: @ep_on_wax; color: #8E231C; }
+.ep-compose-bar .ep-send:hover { background: #fff; }
+.ep-compose-foot { background: @ep_card; border-top: 1px solid @ep_line; padding: 6px 12px 6px 20px; }
 .ep-compose .ep-field { border-bottom: 1px solid @ep_line_soft; padding: 2px 18px; }
 .ep-compose .ep-field > label { color: @ep_muted; min-width: 58px; }
 .ep-compose entry { background: none; border: none; box-shadow: none; outline: none; }
-.ep-compose textview, .ep-compose textview text { background: @ep_list; color: @ep_text; font-size: 15px; }
+.ep-compose textview, .ep-compose textview text { background: @ep_paper; color: @ep_text; font-size: 15px; }

@@ -110,7 +110,7 @@ impl Store {
         let snippet = body.text.as_deref().map(|t| text::snippet(t, 160));
         tx.execute(
             "UPDATE messages SET body_text = ?2, body_html = ?3, eml_path = COALESCE(?4, eml_path), body_state = 'cached',
-               has_attachment = ?5, snippet = CASE WHEN snippet = '' THEN COALESCE(?6, '') ELSE snippet END WHERE id = ?1",
+               has_attachment = ?5, snippet = COALESCE(NULLIF(?6, ''), snippet) WHERE id = ?1",
             params![id, body.text, body.html, body.eml_path, body.attachments.iter().any(|a| !a.is_inline), snippet],
         )?;
         tx.execute("DELETE FROM attachments WHERE message_id = ?1", [id])?;

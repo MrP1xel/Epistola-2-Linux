@@ -30,7 +30,11 @@ pub enum Error {
 }
 pub type Result<T> = std::result::Result<T, Error>;
 
-const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_initial.sql"), include_str!("../migrations/0002_server_count.sql")];
+const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_initial.sql"),
+    include_str!("../migrations/0002_server_count.sql"),
+    include_str!("../migrations/0003_accounts_signatures.sql"),
+];
 
 pub struct Store {
     pub(crate) db: Connection,
@@ -103,6 +107,9 @@ impl Store {
             tx.execute_batch(sql)?;
             tx.pragma_update(None, "user_version", i as i64 + 1)?;
         }
+        if version > 0 && version < 3 {
+            repair_snippets(&tx)?;
+        }
         tx.commit()?;
         Ok(Self { db, path, parcels: RefCell::default() })
     }
@@ -128,8 +135,69 @@ impl Store {
     }
 
     pub fn delete_account(&mut self, id: AccountId) -> Result<()> {
-        self.db.execute("DELETE FROM accounts WHERE id = ?1", [id])?;
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM accounts WHERE id = ?1", [id])?;
+        // Le prochain compte peut reprendre le même numéro.
+        tx.execute("DELETE FROM settings WHERE key IN (?1, ?2)", [favourites_key(Some(id)), format!("signature:{id}")])?;
+        tx.commit()?;
         Ok(())
+    }
+
+    /// Ce que l'utilisateur choisit pour reconnaître un compte.
+    pub fn customize_account(&self, a: &Account) -> Result<()> {
+        self.db.execute(
+            "UPDATE accounts SET display_name = ?2, short_label = ?3, color = ?4, avatar = ?5 WHERE id = ?1",
+            params![a.id, a.display_name, a.short_label, a.color, a.avatar],
+        )?;
+        Ok(())
+    }
+
+    /// Vues mises en favoris (`View::key`). `None` : jamais personnalisé.
+    pub fn favourites(&self, account: Option<AccountId>) -> Result<Option<Vec<String>>> {
+        Ok(self.setting(&favourites_key(account))?.and_then(|s| serde_json::from_str(&s).ok()))
+    }
+
+    pub fn set_favourites(&self, account: Option<AccountId>, keys: &[String]) -> Result<()> {
+        self.set_setting(&favourites_key(account), &serde_json::to_string(keys)?)
+    }
+
+    // --- Signatures --------------------------------------------------------
+
+    pub fn signatures(&self) -> Result<Vec<Signature>> {
+        self.db
+            .prepare_cached("SELECT id, name, body FROM signatures ORDER BY name COLLATE NOCASE, id")?
+            .query_map([], |r| Ok(Signature { id: r.get(0)?, name: r.get(1)?, body: r.get(2)? }))?
+            .map(|r| r.map_err(Into::into))
+            .collect()
+    }
+
+    pub fn add_signature(&self, name: &str, body: &str) -> Result<i64> {
+        self.db.execute("INSERT INTO signatures (name, body) VALUES (?1, ?2)", [name, body])?;
+        Ok(self.db.last_insert_rowid())
+    }
+
+    pub fn update_signature(&self, s: &Signature) -> Result<()> {
+        self.db.execute("UPDATE signatures SET name = ?2, body = ?3 WHERE id = ?1", params![s.id, s.name, s.body])?;
+        Ok(())
+    }
+
+    pub fn delete_signature(&mut self, id: i64) -> Result<()> {
+        let tx = self.db.transaction()?;
+        tx.execute("DELETE FROM signatures WHERE id = ?1", [id])?;
+        // Les comptes qui l'utilisaient reviennent à la signature globale.
+        tx.execute("DELETE FROM settings WHERE (key = 'signature' OR key LIKE 'signature:%') AND value = ?1", [id.to_string()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Signature mise d'office : celle du compte, sinon la globale.
+    pub fn default_signature(&self, account: AccountId) -> Result<Option<Signature>> {
+        let choice = match self.setting(&format!("signature:{account}"))? {
+            Some(c) => Some(c),
+            None => self.setting("signature")?,
+        };
+        let id = choice.and_then(|c| c.parse::<i64>().ok());
+        Ok(self.signatures()?.into_iter().find(|s| Some(s.id) == id))
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
@@ -365,6 +433,22 @@ fn conversion(column: &str) -> rusqlite::Error {
     rusqlite::Error::InvalidColumnName(column.to_owned())
 }
 
+fn favourites_key(account: Option<AccountId>) -> String {
+    account.map_or("favourites:all".into(), |id| format!("favourites:{id}"))
+}
+
+/// Les versions précédentes gardaient l'encodage de certains extraits.
+fn repair_snippets(db: &Connection) -> Result<()> {
+    let found: Vec<(MessageId, String)> = db
+        .prepare("SELECT id, snippet FROM messages WHERE snippet GLOB '*=[0-9A-F][0-9A-F]*' AND snippet NOT LIKE '%://%'")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, snippet) in found {
+        db.execute("UPDATE messages SET snippet = ?2 WHERE id = ?1", params![id, text::unquote(&snippet)])?;
+    }
+    Ok(())
+}
+
 fn account(r: &Row) -> rusqlite::Result<Account> {
     let security = |c: &str| Security::parse(&r.get::<_, String>(c)?).ok_or_else(|| conversion(c));
     Ok(Account {
@@ -373,6 +457,7 @@ fn account(r: &Row) -> rusqlite::Result<Account> {
         display_name: r.get("display_name")?,
         short_label: r.get("short_label")?,
         color: r.get("color")?,
+        avatar: r.get("avatar")?,
         imap_host: r.get("imap_host")?,
         imap_port: r.get("imap_port")?,
         imap_security: security("imap_security")?,

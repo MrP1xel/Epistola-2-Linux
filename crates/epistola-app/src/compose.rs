@@ -3,7 +3,7 @@
 use crate::app::{Msg, Shared};
 use crate::widgets::*;
 use epistola_core::compose::{Draft, format_addresses, parse_addresses};
-use epistola_core::{Account, AccountId};
+use epistola_core::{Account, AccountId, Signature, signature};
 use relm4::adw::{self, prelude::*};
 use relm4::gtk::{self, gio, glib};
 use relm4::Sender;
@@ -29,6 +29,8 @@ struct Compose {
     /// Dernière version enregistrée, et compte où elle l'est.
     saved: RefCell<(Draft, AccountId, Option<String>)>,
     done: Cell<bool>,
+    signatures: Vec<Signature>,
+    signature: gtk::DropDown,
     outbox: PathBuf,
     store: Shared,
     sender: Sender<Msg>,
@@ -39,6 +41,8 @@ pub struct Start {
     pub draft: Draft,
     /// Identifiant du brouillon repris.
     pub draft_id: Option<String>,
+    /// Contient du texte qu'aucun brouillon ne garde encore.
+    pub unsaved: bool,
 }
 
 pub fn open(parent: &impl IsA<gtk::Window>, store: &Shared, outbox: PathBuf, sender: &Sender<Msg>, start: Start) {
@@ -48,7 +52,13 @@ pub fn open(parent: &impl IsA<gtk::Window>, store: &Shared, outbox: PathBuf, sen
     from.set_selected(accounts.iter().position(|a| a.id == start.account).unwrap_or(0) as u32);
     let entry = || gtk::Entry::builder().hexpand(true).build();
     let d = &start.draft;
-    let window = adw::Window::builder().title("Nouveau message").default_width(760).default_height(680).transient_for(parent).css_classes(["epistola"]).build();
+    let window = adw::Window::builder().title("Nouveau message").default_width(840).default_height(740).css_classes(["epistola", "ep-compose-window"]).build();
+    // Une vraie fenêtre à part : elle se déplace, se réduit et a sa place dans la barre des tâches.
+    window.set_application(parent.application().as_ref());
+    let signatures = store.borrow().signatures().unwrap_or_default();
+    let mut signature_names = vec!["Sans signature"];
+    signature_names.extend(signatures.iter().map(|s| s.name.as_str()));
+    let signature = gtk::DropDown::from_strings(&signature_names);
     let c = Rc::new(Compose {
         window,
         toasts: adw::ToastOverlay::new(),
@@ -62,8 +72,10 @@ pub fn open(parent: &impl IsA<gtk::Window>, store: &Shared, outbox: PathBuf, sen
         files_box: gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).margin_start(14).margin_end(14).max_children_per_line(4).build(),
         files: RefCell::new(d.attachments.clone()),
         base: d.clone(),
-        saved: RefCell::new((d.clone(), start.account, start.draft_id)),
+        saved: RefCell::new((if start.unsaved { Draft::default() } else { d.clone() }, start.account, start.draft_id)),
         done: Cell::new(false),
+        signatures,
+        signature,
         outbox,
         store: store.clone(),
         sender: sender.clone(),
@@ -72,7 +84,11 @@ pub fn open(parent: &impl IsA<gtk::Window>, store: &Shared, outbox: PathBuf, sen
     c.cc.set_text(&format_addresses(&d.cc));
     c.bcc.set_text(&format_addresses(&d.bcc));
     c.subject.set_text(&d.subject);
-    c.body.buffer().set_text(&d.body);
+    let buffer = c.body.buffer();
+    buffer.begin_irreversible_action();
+    buffer.set_text(&d.body);
+    buffer.end_irreversible_action();
+    c.show_signature();
     c.body.buffer().place_cursor(&c.body.buffer().start_iter());
     build(&c);
     c.window.present();
@@ -87,7 +103,9 @@ fn field(name: &str, w: &impl IsA<gtk::Widget>) -> gtk::Box {
 }
 
 fn build(c: &Rc<Compose>) {
-    let header = adw::HeaderBar::new();
+    let header = adw::HeaderBar::builder().css_classes(["ep-compose-bar"]).build();
+    let title = if c.base.in_reply_to.is_some() { "Réponse" } else if c.base.subject.starts_with("Tr: ") { "Transfert" } else { "Nouveau message" };
+    c.window.set_title(Some(title));
     let send = gtk::Button::builder().label("Envoyer").css_classes(["ep-send"]).tooltip_text("Ctrl+Entrée").build();
     let attach = gtk::Button::builder().icon_name("mail-attachment-symbolic").tooltip_text("Joindre des fichiers").build();
     let discard = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Supprimer ce brouillon").build();
@@ -111,11 +129,16 @@ fn build(c: &Rc<Compose>) {
     form.append(&field("Objet", &c.subject));
     form.append(&gtk::ScrolledWindow::builder().child(&c.body).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build());
     form.append(&c.files_box);
-    let hint = label("**gras**, *italique*, listes et liens en Markdown", &["meta"]);
-    hint.set_margin_start(20);
-    hint.set_margin_top(6);
-    hint.set_margin_bottom(8);
-    form.append(&hint);
+    let foot = gtk::Box::builder().css_classes(["ep-compose-foot"]).spacing(8).build();
+    let hint = ellipsis("**gras**, *italique*, listes et liens en Markdown", &["meta"]);
+    hint.set_hexpand(true);
+    foot.append(&hint);
+    foot.append(&gtk::Label::builder().label("Signature").css_classes(["meta"]).mnemonic_widget(&c.signature).build());
+    foot.append(&c.signature);
+    let manage = gtk::Button::builder().icon_name("document-edit-symbolic").tooltip_text("Gérer les signatures").css_classes(["flat"]).build();
+    on_click(&manage, &c.sender, || Msg::Signatures);
+    foot.append(&manage);
+    form.append(&foot);
     c.toasts.set_child(Some(&form));
     let view = adw::ToolbarView::builder().content(&c.toasts).css_classes(["ep-compose"]).build();
     view.add_top_bar(&header);
@@ -125,6 +148,28 @@ fn build(c: &Rc<Compose>) {
         completion(e, &c.store);
     }
 
+    let w = Rc::downgrade(c);
+    c.signature.connect_selected_notify(move |d| {
+        if let Some(c) = w.upgrade() {
+            // Rien à faire quand la liste ne fait que suivre le texte.
+            let chosen = (d.selected() as usize).checked_sub(1).and_then(|i| c.signatures.get(i));
+            if chosen.map(|s| s.body.trim_end()) != signature::find(&c.text()) {
+                c.sign(chosen);
+            }
+        }
+    });
+    let w = Rc::downgrade(c);
+    let before = Cell::new(c.account());
+    c.from.connect_selected_notify(move |_| {
+        let Some(c) = w.upgrade() else { return };
+        let default = |a: AccountId| c.store.borrow().default_signature(a).ok().flatten();
+        let (old, new) = (default(before.replace(c.account())), default(c.account()));
+        // Une signature choisie ou retouchée à la main reste en place.
+        if old != new && old.as_ref().map(|s| s.body.trim_end()) == signature::find(&c.text()) {
+            c.sign(new.as_ref());
+            c.show_signature();
+        }
+    });
     let w = Rc::downgrade(c);
     send.connect_clicked(move |_| {
         if let Some(c) = w.upgrade() {
@@ -197,19 +242,43 @@ fn build(c: &Rc<Compose>) {
 }
 
 impl Compose {
+    fn text(&self) -> String {
+        let b = self.body.buffer();
+        b.text(&b.start_iter(), &b.end_iter(), false).into()
+    }
+
+    /// Change la signature sans toucher au texte ni à la citation ; Ctrl+Z revient en arrière.
+    fn sign(&self, s: Option<&Signature>) {
+        let b = self.body.buffer();
+        let cursor = b.cursor_position();
+        let text = signature::swap(&self.text(), &self.signatures, s.map(|s| s.body.as_str()));
+        b.begin_user_action();
+        b.delete(&mut b.start_iter(), &mut b.end_iter());
+        b.insert(&mut b.start_iter(), &text);
+        b.end_user_action();
+        b.place_cursor(&b.iter_at_offset(cursor));
+    }
+
+    /// Accorde la liste avec la signature présente dans le texte.
+    fn show_signature(&self) {
+        let text = self.text();
+        let present = signature::find(&text);
+        let at = self.signatures.iter().position(|s| Some(s.body.trim_end()) == present);
+        self.signature.set_selected(at.map_or(0, |i| i as u32 + 1));
+    }
+
     fn account(&self) -> AccountId {
         self.accounts.get(self.from.selected() as usize).map_or(0, |a| a.id)
     }
 
     fn draft(&self) -> Result<Draft, String> {
         let list = |e: &gtk::Entry| parse_addresses(&e.text()).map_err(|bad| format!("Adresse à corriger : {bad}"));
-        let b = self.body.buffer();
         Ok(Draft {
             to: list(&self.to)?,
             cc: list(&self.cc)?,
             bcc: list(&self.bcc)?,
             subject: self.subject.text().trim().into(),
-            body: b.text(&b.start_iter(), &b.end_iter(), false).into(),
+            body: self.text(),
             attachments: self.files.borrow().clone(),
             ..self.base.clone()
         })

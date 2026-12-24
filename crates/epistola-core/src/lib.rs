@@ -12,6 +12,8 @@ pub mod mime;
 pub mod model;
 pub mod parcel;
 pub mod query;
+pub mod signature;
 pub mod text;
 
 pub use model::*;
+pub use signature::Signature;
