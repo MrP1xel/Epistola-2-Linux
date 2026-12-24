@@ -1,0 +1,71 @@
+# Epistola 2.0
+
+Client mail pour Linux, écrit en Rust avec GTK 4, Libadwaita et WebKitGTK.
+Plusieurs comptes IMAP dans une seule boîte, tri automatique expliqué, lecture hors ligne.
+
+![Epistola, thème clair](docs/clair.png)
+![Epistola, thème sombre](docs/sombre.png)
+
+Les captures montrent des messages inventés (`epistola --demo`).
+
+## Installer
+
+Il faut Rust 1.93 ou plus récent, et les bibliothèques GTK 4.14, Libadwaita 1.5 et WebKitGTK 6.0.
+
+```sh
+# Ubuntu 24.04 et suivantes, Debian 13
+sudo apt install build-essential pkg-config libgtk-4-dev libadwaita-1-dev libwebkitgtk-6.0-dev
+
+cargo install --locked --path crates/epistola-app
+```
+
+Pour l'avoir dans le menu des applications :
+
+```sh
+install -Dm644 data/io.github.mrp1xel.Epistola2.desktop -t ~/.local/share/applications
+install -Dm644 data/icons/scalable/apps/io.github.mrp1xel.Epistola2.svg -t ~/.local/share/icons/hicolor/scalable/apps
+```
+
+`epistola --demo` ouvre l'application avec de faux messages, sans réseau et sans toucher à tes données.
+
+## Ajouter un compte
+
+Le bouton « Ajouter » demande l'adresse, le mot de passe et les serveurs, puis vérifie la connexion avant d'enregistrer quoi que ce soit.
+Gmail demande un [mot de passe d'application](https://myaccount.google.com/apppasswords).
+
+Les mots de passe vont dans le trousseau du système (GNOME Keyring, KWallet), jamais dans un fichier.
+Le courrier est dans `~/.local/share/epistola2` et `~/.cache/epistola2`.
+
+## Ce qui marche
+
+- Réception IMAP avec notification immédiate (IDLE), dossiers, étiquettes Gmail, envoi SMTP
+- Principale, Transactions, Mises à jour, Promotions, et les boîtes Colis et Factures. Les détails d'un message disent pourquoi il a été classé là.
+- Archiver, supprimer, déplacer, étiqueter, signaler et rappeler plus tard, avec annulation. Les actions faites hors ligne partent à la reconnexion.
+- Recherche dans les messages téléchargés : `from:claire has:attachment before:2026-12-01 -promo`
+- Rédaction en Markdown léger, brouillons enregistrés tout seuls, annulation d'envoi pendant 5 secondes
+- Images distantes bloquées par défaut, HTML nettoyé, scripts coupés
+- Raccourcis clavier : `Ctrl+?` donne la liste
+
+## Pas encore fait
+
+- Connexion Google par navigateur (OAuth2)
+- Paquet Flatpak
+- Signatures, règles de tri personnalisées, carnet d'adresses CardDAV, chiffrement PGP
+
+La synchronisation est testée sur un serveur Dovecot local. Elle ne l'a pas encore été sur Gmail ni chez un hébergeur réel : garde ton client habituel à côté pour les premiers essais.
+
+## Code
+
+| Crate | Rôle |
+| --- | --- |
+| `epistola-core` | Modèle, tri, analyse et composition des messages, sans réseau ni interface |
+| `epistola-store` | Base SQLite, recherche plein texte, file d'actions |
+| `epistola-sync` | IMAP, SMTP, trousseau |
+| `epistola-app` | Interface |
+
+```sh
+cargo test                                          # rapide, sans réseau
+cargo test -p epistola-sync -- --include-ignored    # demande dovecot-imapd
+```
+
+Licence GPL-3.0 ou ultérieure.

@@ -1,0 +1,103 @@
+/* Couleurs @ep_* définies par theme.rs, en clair (papier) ou en sombre (bureau le soir). */
+
+.epistola { background: @ep_reader; color: @ep_text; font-size: 13.5px; }
+.epistola .serif { font-family: "Source Serif 4", "Noto Serif", Georgia, serif; font-weight: bold; }
+.epistola .meta { color: @ep_muted; font-size: 12px; }
+.epistola button:focus-visible, .epistola row:focus-visible, .epistola switch:focus-visible, .epistola entry:focus-within, .epistola label:focus-visible { outline: 2px solid @ep_wax; outline-offset: -2px; }
+
+/* Barre d'outils */
+.ep-toolbar { background: linear-gradient(@ep_bar, @ep_bar_end); border-bottom: 1px solid @ep_line; min-height: 72px; padding: 0 16px; }
+.ep-brand { font-size: 28px; }
+.ep-tool { background: none; box-shadow: none; border: none; border-radius: 10px; padding: 6px 4px; min-width: 66px; color: @ep_muted; font-weight: normal; font-size: 12.5px; }
+.ep-tool image { -gtk-icon-size: 18px; color: @ep_text; margin-bottom: 4px; }
+.ep-tool:hover { background: @ep_hover; }
+.ep-tool:disabled { opacity: .45; }
+.ep-tool.compact { min-width: 50px; font-size: 11px; padding: 6px 1px; }
+.ep-toolbar separator { background: @ep_line; margin: 18px 10px; min-width: 1px; }
+.ep-search { background: @ep_field; border: 1px solid @ep_line; border-radius: 10px; min-height: 38px; min-width: 200px; color: @ep_text; box-shadow: none; }
+.ep-search image { color: @ep_muted; }
+
+/* Colonne de gauche */
+.ep-sidebar { background: linear-gradient(@ep_side, @ep_side_end); border-right: 1px solid @ep_line; }
+.ep-section { color: @ep_muted; font-size: 11.5px; font-weight: bold; padding: 14px 10px 6px 10px; }
+.ep-account { background: none; box-shadow: none; border: none; padding: 4px 0; min-width: 54px; border-radius: 10px; font-size: 11.5px; font-weight: normal; color: @ep_text; }
+.ep-account:hover { background: @ep_hover; }
+.ep-avatar { border-radius: 999px; min-width: 44px; min-height: 44px; color: #fff; font-weight: bold; font-size: 18px; margin: 3px; }
+.ep-account .ep-ring { border-radius: 999px; border: 2.5px solid transparent; }
+.ep-account.active .ep-ring { border-color: @ep_wax; }
+.ep-account.active .ep-name { color: @ep_link; font-weight: bold; }
+.ep-all { background: @ep_list; color: @ep_wax; }
+.ep-badge { background: @ep_wax; color: @ep_on_wax; border: 1.5px solid @ep_side; border-radius: 999px; font-size: 10.5px; font-weight: bold; padding: 0 5px; min-height: 17px; }
+.ep-add { border: 1.5px solid @ep_muted; border-radius: 999px; min-width: 28px; min-height: 28px; color: @ep_muted; }
+.ep-sidebar separator { background: @ep_line; margin: 6px 10px; }
+.ep-nav { background: none; box-shadow: none; border: none; border-radius: 10px; min-height: 26px; padding: 5px 14px 5px 10px; font-weight: normal; font-size: 15px; color: @ep_text; }
+.ep-nav image { color: @ep_link; -gtk-icon-size: 15px; }
+.ep-nav:hover { background: @ep_hover; }
+.ep-nav .ep-count { color: @ep_muted; font-size: 13px; }
+.ep-nav.active { background: @ep_wax; color: @ep_on_wax; font-weight: 600; }
+.ep-nav.active image, .ep-nav.active .ep-count { color: @ep_on_wax; }
+.ep-swatch { border-radius: 4px; min-width: 14px; min-height: 14px; }
+.ep-foot { border-top: 1px solid @ep_line; margin: 0 16px; padding: 12px 0; font-size: 12px; color: @ep_muted; }
+.ep-foot button { color: @ep_muted; font-weight: 600; }
+
+/* Liste */
+.ep-list-pane { background: @ep_list; }
+.ep-list-title { font-size: 26px; }
+.ep-tabs { background: @ep_side; border: 1px solid @ep_line; border-radius: 11px; padding: 3px; }
+.ep-tabs button { background: none; box-shadow: none; border: none; border-radius: 9px; font-weight: 500; font-size: 13px; color: @ep_muted; padding: 6px 4px; }
+.ep-tabs button:hover { background: @ep_hover; }
+.ep-tabs button:checked { background: @ep_tab; color: @ep_link; font-weight: bold; }
+.ep-list { background: @ep_list; }
+.ep-list > row { padding: 0; background: none; border-radius: 0; }
+.ep-day { color: @ep_muted; font-size: 11.5px; font-weight: bold; padding: 12px 26px 6px 26px; }
+.ep-row { padding: 11px 24px 11px 26px; border-bottom: 1px solid @ep_line_soft; }
+.ep-list > row:hover .ep-row { background: @ep_hover_soft; }
+.ep-row .from { font-size: 15px; }
+.ep-row .unread { font-weight: bold; }
+.ep-row .subject { font-weight: 600; font-size: 13.5px; }
+.ep-row .snippet { color: @ep_muted; font-size: 13px; }
+.ep-row .info { color: @ep_muted; font-size: 11.5px; }
+.ep-dot { border-radius: 999px; min-width: 10px; min-height: 10px; background: @ep_wax; }
+.ep-list > row:selected .ep-row { background: @ep_wax; color: @ep_on_wax; }
+.ep-list > row:selected .ep-row label { color: @ep_on_wax; }
+.ep-list > row:selected .ep-row image { color: @ep_on_wax; }
+.ep-list > row:selected .ep-dot { background: @ep_on_wax; }
+.ep-compact .ep-row { padding-top: 6px; padding-bottom: 6px; }
+.ep-quick { background: @ep_card; border: 1px solid @ep_line; border-radius: 10px; opacity: 0; transition: opacity 120ms; margin: 6px 20px; }
+.ep-quick button { min-width: 30px; min-height: 28px; padding: 0; }
+.ep-quick button image { color: @ep_text; }
+.ep-list > row:hover .ep-quick { opacity: 1; }
+.ep-list > row:selected .ep-quick button image { color: @ep_text; }
+.ep-offline { background: @ep_warn; color: @ep_warn_text; padding: 7px 26px; font-size: 12.5px; }
+
+/* Lecture */
+.ep-reader { background: linear-gradient(@ep_reader, @ep_reader_end); }
+.ep-subject { font-size: 30px; }
+.ep-sender { font-size: 16px; font-weight: 600; }
+.ep-reader .ep-avatar { min-width: 50px; min-height: 50px; background: @ep_wax; color: @ep_on_wax; font-size: 17px; }
+.ep-rule { background: @ep_line; min-height: 1px; }
+.ep-icon { background: none; box-shadow: none; border: none; min-width: 36px; min-height: 36px; padding: 0; border-radius: 10px; }
+.ep-icon image { color: @ep_muted; }
+.ep-icon:hover { background: @ep_hover; }
+.ep-body { font-size: 15.5px; }
+.ep-card { background: @ep_card; border: 1px solid @ep_line; border-radius: 12px; padding: 12px 18px; }
+.ep-file { background: @ep_file; border: 1px solid @ep_line; border-radius: 12px; padding: 13px 15px; font-weight: normal; box-shadow: none; }
+.ep-file:hover { background: @ep_card; }
+.ep-file .icon { background: @ep_card; border: 1px solid @ep_line; border-radius: 8px; min-width: 40px; min-height: 44px; color: @ep_muted; }
+.ep-file .name { font-weight: 600; font-size: 14.5px; }
+.ep-warn { background: @ep_warn; color: @ep_warn_text; border: 1px solid @ep_line; border-radius: 12px; padding: 8px 10px 8px 18px; }
+.ep-link { background: none; box-shadow: none; border: none; color: @ep_link; font-weight: bold; padding: 4px 6px; min-height: 0; }
+.ep-link:hover { text-decoration: underline; }
+.ep-quickreply { background: @ep_file; border: 1px solid @ep_line; border-radius: 14px; padding: 7px 12px 7px 20px; }
+.ep-quickreply entry { background: none; border: none; box-shadow: none; outline: none; font-size: 14.5px; }
+.ep-send { background: @ep_wax; color: @ep_on_wax; border-radius: 999px; padding: 8px 28px; font-weight: bold; }
+.ep-send:hover { background: shade(@ep_wax, 1.1); }
+
+.ep-status { background: @ep_bar_end; border-top: 1px solid @ep_line; color: @ep_muted; font-size: 12px; min-height: 28px; padding: 0 18px; }
+
+/* Rédaction */
+.ep-compose { background: @ep_list; color: @ep_text; }
+.ep-compose .ep-field { border-bottom: 1px solid @ep_line_soft; padding: 2px 18px; }
+.ep-compose .ep-field > label { color: @ep_muted; min-width: 58px; }
+.ep-compose entry { background: none; border: none; box-shadow: none; outline: none; }
+.ep-compose textview, .ep-compose textview text { background: @ep_list; color: @ep_text; font-size: 15px; }

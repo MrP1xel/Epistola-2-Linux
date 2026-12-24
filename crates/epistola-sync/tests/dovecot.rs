@@ -236,11 +236,10 @@ impl Client {
     fn wait_state(&self, wanted: fn(&AccountState) -> bool) {
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(30) {
-            if let Ok(SyncEvent::State(_, s)) = self.events.recv_timeout(Duration::from_secs(20)) {
-                if wanted(&s) {
+            if let Ok(SyncEvent::State(_, s)) = self.events.recv_timeout(Duration::from_secs(20))
+                && wanted(&s) {
                     return;
                 }
-            }
         }
         panic!("état attendu jamais atteint");
     }

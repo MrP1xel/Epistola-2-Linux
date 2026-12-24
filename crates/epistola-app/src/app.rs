@@ -1,0 +1,1181 @@
+//! Fenêtre principale : l'état de navigation vit ici et descend vers les panneaux.
+
+use crate::list::MessageList;
+use crate::reader::{Options, Reader, message_menu};
+use crate::sidebar::{Sidebar, updated};
+use crate::widgets::*;
+use crate::{APP_ID, Paths, compose, dialogs, theme};
+use epistola_core::compose::{Draft, Original, ReplyKind, format_addresses, reply};
+use epistola_core::*;
+use epistola_store::{Action, Counts, ListQuery, MessageDetail, Store, Target, Undo, now};
+use epistola_sync::{Engine, Secrets, SyncEvent};
+use relm4::adw::{self, prelude::*};
+use relm4::gtk::{self, gio, glib};
+use relm4::{Component, ComponentParts, ComponentSender, Sender};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+pub type Shared = Rc<RefCell<Store>>;
+
+pub struct Init {
+    pub store: Store,
+    pub paths: Paths,
+    pub secrets: Secrets,
+    pub demo: bool,
+}
+
+#[derive(Debug, Clone)]
+pub enum Act {
+    Archive,
+    Trash,
+    Spam,
+    NotSpam,
+    ToggleFlag,
+    ToggleRead,
+    Snooze(Option<i64>),
+    MoveTo(FolderId),
+    Label(String),
+    Classify(Category, Option<SmartMailbox>),
+    ToggleVip,
+    DeleteForever,
+    DeleteForeverConfirmed,
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    SelectAccount(Option<AccountId>),
+    /// Rang dans le sélecteur, 0 pour toutes les boîtes.
+    AccountNumber(usize),
+    SelectView(View),
+    SelectCategory(Category),
+    Search(String),
+    Selected(Vec<MessageId>),
+    Activate,
+    Step(isize),
+    SelectAll,
+    LoadMore,
+    Act(Act),
+    ActOn(Vec<MessageId>, Act),
+    Undo(Undo),
+    Learn(String, Category, Option<SmartMailbox>),
+    Reading(fn(&mut Options)),
+    AlwaysImages,
+    RetryBody,
+    ShowSource,
+    OpenAttachment(MessageId, usize),
+    SaveAttachment(MessageId, usize),
+    OpenLink(String),
+    HoverLink(Option<String>),
+    ContextMenu(gtk::Widget, f64, f64),
+    OpenMessage(MessageId),
+    New,
+    Reply(ReplyKind),
+    ExpandReply,
+    QuickReply(String),
+    Send { account: AccountId, draft: Box<Draft>, draft_id: Option<String> },
+    UndoSend { pending: i64, account: AccountId, draft: Box<Draft>, draft_id: Option<String> },
+    QueueChanged,
+    SyncNow,
+    Sync(SyncEvent),
+    Refresh,
+    Tick,
+    ToggleSidebar,
+    FocusSearch,
+    Escape,
+    PickFolder,
+    PickLabel,
+    PickCategory,
+    PickReminder,
+    Preferences,
+    Shortcuts,
+    AddAccount,
+    RemoveAccount(AccountId),
+    AccountsChanged,
+    SettingsChanged,
+    Toast(String),
+}
+
+pub const SHORTCUTS: &[(&str, &str)] = &[
+    ("↑ ↓ ou J K", "Message suivant ou précédent"), ("Entrée", "Aller au message, ouvrir un brouillon"),
+    ("Ctrl+N", "Nouveau message"), ("Ctrl+R", "Répondre"), ("Ctrl+Maj+R", "Répondre à tous"), ("Ctrl+L", "Transférer"),
+    ("E ou Ctrl+Maj+A", "Archiver"), ("Suppr", "Corbeille"), ("Maj+Suppr", "Supprimer définitivement"),
+    ("F", "Signaler"), ("U", "Lu / non lu"), ("S", "Rappeler"), ("Ctrl+K ou /", "Rechercher"), ("Ctrl+A", "Tout sélectionner"),
+    ("Alt+0", "Toutes les boîtes"), ("Alt+1 à Alt+9", "Un compte"), ("F5", "Relever"), ("F9", "Colonne de gauche"),
+    ("Ctrl+,", "Réglages"), ("Ctrl+?", "Cette aide"), ("Échap", "Fermer la recherche ou la sélection"),
+];
+
+pub struct App {
+    store: Shared,
+    paths: Paths,
+    secrets: Secrets,
+    engine: Option<Engine>,
+    accounts: Vec<Account>,
+    states: HashMap<AccountId, AccountState>,
+    last_sync: Option<i64>,
+    counts: Counts,
+    account: Option<AccountId>,
+    view: View,
+    category: Category,
+    search: String,
+    limit: usize,
+    open: Option<MessageId>,
+    options: Options,
+    body_error: Option<String>,
+    refresh_queued: bool,
+    sender: Sender<Msg>,
+}
+
+pub struct Widgets {
+    toasts: adw::ToastOverlay,
+    split: adw::OverlaySplitView,
+    sidebar: Sidebar,
+    list: MessageList,
+    reader: Reader,
+    search: gtk::SearchEntry,
+    status: gtk::Label,
+    /// Boutons sans effet tant que rien n'est sélectionné.
+    needs_selection: Vec<gtk::Button>,
+}
+
+const PAGE: usize = 100;
+
+impl Component for App {
+    type CommandOutput = ();
+    type Input = Msg;
+    type Output = ();
+    type Init = Init;
+    type Root = adw::ApplicationWindow;
+    type Widgets = Widgets;
+
+    fn init_root() -> Self::Root {
+        adw::ApplicationWindow::builder().title("Epistola").default_width(1680).default_height(1050).width_request(980).height_request(620).css_classes(["epistola"]).build()
+    }
+
+    fn init(init: Init, root: Self::Root, sender: ComponentSender<Self>) -> ComponentParts<Self> {
+        theme::install();
+        gtk::Window::set_default_icon_name(APP_ID);
+        let input = sender.input_sender().clone();
+        let setting = |k: &str| init.store.setting(k).ok().flatten();
+        theme::apply(setting("theme").as_deref().unwrap_or("system"));
+        if let Some((w, h)) = setting("window").as_deref().and_then(|s| s.split_once('x')).and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))) {
+            root.set_default_size(w, h);
+        }
+        let account = setting("account").and_then(|a| a.parse().ok());
+        let list_width = setting("list_width").and_then(|w| w.parse().ok()).unwrap_or(504);
+
+        let engine = if init.demo {
+            None
+        } else {
+            // Le moteur vit sur ses propres fils ; les widgets restent sur celui de GTK.
+            let (tx, rx) = relm4::channel::<SyncEvent>();
+            relm4::spawn_local(rx.forward(input.clone(), Msg::Sync));
+            let started = init.store.reopen().map_err(Into::into).and_then(|store| {
+                Engine::start(store, init.paths.cache.clone(), init.secrets.clone(), move |e| tx.emit(e))
+            });
+            match started {
+                Ok(e) => Some(e),
+                Err(e) => {
+                    input.emit(Msg::Toast(format!("Synchronisation indisponible : {e}")));
+                    None
+                }
+            }
+        };
+
+        let accounts = init.store.accounts().unwrap_or_default();
+        let mut app = App {
+            store: Rc::new(RefCell::new(init.store)),
+            paths: init.paths,
+            secrets: init.secrets,
+            engine,
+            account: account.filter(|a| accounts.iter().any(|x| x.id == *a)),
+            states: if init.demo { accounts.iter().map(|a| (a.id, AccountState::Connected)).collect() } else { HashMap::new() },
+            last_sync: init.demo.then(now),
+            accounts,
+            counts: Counts::default(),
+            view: View::Inbox,
+            category: Category::Primary,
+            search: String::new(),
+            limit: PAGE,
+            open: None,
+            options: Options::default(),
+            body_error: None,
+            refresh_queued: false,
+            sender: input.clone(),
+        };
+
+        let mut widgets = build(&root, &input, list_width);
+        actions(&root, &input);
+        keys(&root, &input);
+        let store = app.store.clone();
+        let list_root = widgets.list.root.clone();
+        root.connect_close_request(move |w| {
+            let s = store.borrow();
+            let (width, height) = w.default_size();
+            // Des préférences de fenêtre perdues ne justifient pas d'empêcher la fermeture.
+            let _ = s.set_setting("window", &format!("{width}x{height}"));
+            let _ = s.set_setting("list_width", &list_root.width().to_string());
+            glib::Propagation::Proceed
+        });
+        let s = input.clone();
+        glib::timeout_add_seconds_local(30, move || {
+            s.emit(Msg::Tick);
+            glib::ControlFlow::Continue
+        });
+        let s = input.clone();
+        adw::StyleManager::default().connect_dark_notify(move |_| s.emit(Msg::Reading(|_| ())));
+
+        app.apply_density(&widgets);
+        app.refresh(&mut widgets);
+        if app.accounts.is_empty() {
+            input.emit(Msg::AddAccount);
+        } else if init.demo
+            && let Some(id) = widgets.list.relative(0) {
+                input.emit(Msg::OpenMessage(id));
+            }
+        input.emit(Msg::Tick);
+        ComponentParts { model: app, widgets }
+    }
+
+    fn update_with_view(&mut self, w: &mut Widgets, msg: Msg, _: ComponentSender<Self>, root: &Self::Root) {
+        if let Err(e) = self.handle(w, msg, root) {
+            tracing::error!("{e}");
+            self.toast(w, &e.to_string());
+        }
+    }
+}
+
+type Outcome = Result<(), epistola_sync::Error>;
+
+impl App {
+    fn handle(&mut self, w: &mut Widgets, msg: Msg, root: &adw::ApplicationWindow) -> Outcome {
+        match msg {
+            Msg::SelectAccount(a) => {
+                if a.is_none_or(|a| self.accounts.iter().any(|x| x.id == a)) {
+                    self.account = a;
+                    self.store.borrow().set_setting("account", &a.map(|a| a.to_string()).unwrap_or_default())?;
+                    // Une étiquette peut ne pas exister dans ce compte.
+                    if matches!(self.view, View::Label(_)) {
+                        self.view = View::Inbox;
+                    }
+                    self.navigate(w);
+                }
+            }
+            Msg::AccountNumber(n) => match n.checked_sub(1).map(|i| self.accounts.get(i)) {
+                None => self.sender.emit(Msg::SelectAccount(None)),
+                Some(Some(a)) => self.sender.emit(Msg::SelectAccount(Some(a.id))),
+                Some(None) => {}
+            },
+            Msg::SelectView(v) => {
+                self.view = v;
+                w.search.set_text("");
+                self.search.clear();
+                self.navigate(w);
+                // Entrée doit ouvrir le message choisi, pas relancer la même boîte.
+                w.list.view.grab_focus();
+                if w.split.is_collapsed() {
+                    w.split.set_show_sidebar(false);
+                }
+            }
+            Msg::SelectCategory(c) => {
+                if self.category != c {
+                    self.category = c;
+                    self.navigate(w);
+                }
+            }
+            Msg::Search(q) => {
+                if q.trim() != self.search {
+                    self.search = q.trim().to_owned();
+                    self.navigate(w);
+                }
+            }
+            Msg::Selected(ids) => self.selection(w, &ids)?,
+            Msg::Activate => match self.detail()? {
+                Some(m) if m.folder.role == Some(FolderRole::Drafts) => self.resume_draft(root, &m)?,
+                Some(_) => w.reader.grab(),
+                None => {}
+            },
+            Msg::Step(n) => {
+                if let Some(id) = w.list.relative(n) {
+                    w.list.select(&[id]);
+                    w.list.reveal(id);
+                    self.selection(w, &[id])?;
+                }
+            }
+            Msg::SelectAll => w.list.select_all(),
+            Msg::LoadMore => {
+                if w.list.len() >= self.limit {
+                    self.limit += PAGE;
+                    self.refresh_list(w);
+                }
+            }
+            Msg::Act(act) => {
+                let ids = w.list.selected();
+                self.act(w, root, ids, act)?;
+            }
+            Msg::ActOn(ids, act) => self.act(w, root, ids, act)?,
+            Msg::Undo(undo) => {
+                self.store.borrow_mut().undo(&undo)?;
+                self.push();
+                self.refresh(w);
+            }
+            Msg::Learn(address, category, mailbox) => {
+                self.store.borrow_mut().learn_sender(&address, category, mailbox)?;
+                self.refresh(w);
+            }
+            Msg::Reading(change) => {
+                change(&mut self.options);
+                self.show_open(w)?;
+            }
+            Msg::AlwaysImages => {
+                if let Some(m) = self.detail()? {
+                    self.store.borrow().set_setting(&format!("images:{}", m.row.from.addr.to_lowercase()), "1")?;
+                    self.options.images = true;
+                    self.show_open(w)?;
+                }
+            }
+            Msg::RetryBody => {
+                if let Some(m) = self.detail()? {
+                    self.body_error = None;
+                    self.store.borrow().set_body_state(m.row.id, "none")?;
+                    self.show_open(w)?;
+                    self.fetch_body(&m);
+                }
+            }
+            Msg::ShowSource => {
+                if let Some(path) = self.detail()?.and_then(|m| m.eml_path) {
+                    dialogs::source(root, &std::fs::read(path)?);
+                }
+            }
+            Msg::OpenAttachment(id, part) => {
+                let (name, data) = self.attachment(id, part)?;
+                if risky(&name) {
+                    self.toast(w, "Ce type de fichier peut exécuter un programme : enregistre-le si tu es sûr de sa source");
+                    return Ok(());
+                }
+                let dir = self.paths.cache.join("ouverts").join(format!("{id}-{part}"));
+                std::fs::create_dir_all(&dir)?;
+                let file = dir.join(name);
+                std::fs::write(&file, data)?;
+                let s = self.sender.clone();
+                gtk::FileLauncher::new(Some(&gio::File::for_path(file))).launch(Some(root), gio::Cancellable::NONE, move |r| {
+                    if let Err(e) = r {
+                        s.emit(Msg::Toast(format!("Ouverture impossible : {e}")));
+                    }
+                });
+            }
+            Msg::SaveAttachment(id, part) => {
+                let (name, data) = self.attachment(id, part)?;
+                let s = self.sender.clone();
+                gtk::FileDialog::builder().title("Enregistrer la pièce jointe").initial_name(name).build().save(Some(root), gio::Cancellable::NONE, move |r| {
+                    if let Some(path) = r.ok().and_then(|f| f.path()) {
+                        s.emit(Msg::Toast(match std::fs::write(&path, &data) {
+                            Ok(()) => "Pièce jointe enregistrée".into(),
+                            Err(e) => format!("Enregistrement impossible : {e}"),
+                        }));
+                    }
+                });
+            }
+            Msg::OpenLink(uri) => self.open_link(root, &uri),
+            Msg::HoverLink(uri) => self.set_status(w, uri.as_deref()),
+            Msg::ContextMenu(widget, x, y) => {
+                let role = w.list.selected().first().and_then(|id| self.store.borrow().message(*id).ok()).and_then(|m| m.folder.role);
+                let menu = gtk::PopoverMenu::from_model(Some(&message_menu(role)));
+                menu.set_parent(&widget);
+                menu.set_has_arrow(false);
+                menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+                menu.connect_closed(|m| {
+                    // Après l'action choisie, pas avant.
+                    let m = m.clone();
+                    glib::idle_add_local_once(move || m.unparent());
+                });
+                menu.popup();
+            }
+            Msg::OpenMessage(id) => {
+                root.present();
+                let m = self.store.borrow().message(id)?;
+                if w.list.row(id).is_none() {
+                    self.account = None;
+                    self.view = View::Inbox;
+                    self.category = m.row.category.unwrap_or(Category::Primary);
+                    w.search.set_text("");
+                    self.search.clear();
+                    self.navigate(w);
+                }
+                w.list.select(&[id]);
+                w.list.reveal(id);
+                self.selection(w, &[id])?;
+            }
+
+            Msg::New => {
+                let account = self.default_account();
+                self.compose(root, account, Draft::default(), None)?;
+            }
+            Msg::Reply(kind) => {
+                if let Some(m) = self.detail()? {
+                    let d = self.reply_draft(&m, kind)?;
+                    self.compose(root, m.row.account_id, d, None)?;
+                }
+            }
+            Msg::ExpandReply => {
+                if let Some(m) = self.detail()? {
+                    let mut d = self.reply_draft(&m, ReplyKind::Sender)?;
+                    d.body = format!("{}{}", w.reader.reply.text(), d.body);
+                    w.reader.clear_reply();
+                    self.compose(root, m.row.account_id, d, None)?;
+                }
+            }
+            Msg::QuickReply(text) => {
+                if let Some(m) = self.detail()? {
+                    let mut d = self.reply_draft(&m, ReplyKind::Sender)?;
+                    d.body = format!("{text}{}", d.body);
+                    self.send(w, m.row.account_id, d, None)?;
+                    w.reader.clear_reply();
+                }
+            }
+            Msg::Send { account, draft, draft_id } => {
+                if let Err(e) = self.send(w, account, (*draft).clone(), draft_id.clone()) {
+                    // Le texte ne doit jamais être perdu : la fenêtre revient.
+                    self.compose(root, account, *draft, draft_id)?;
+                    return Err(e);
+                }
+            }
+            Msg::UndoSend { pending, account, draft, draft_id } => {
+                if self.store.borrow_mut().cancel_pending(pending)? {
+                    self.compose(root, account, *draft, draft_id)?;
+                } else {
+                    self.toast(w, "Trop tard, le message est parti");
+                }
+            }
+            Msg::QueueChanged => {
+                self.push();
+                self.queue_refresh();
+            }
+
+            Msg::SyncNow => {
+                if let Some(e) = &self.engine {
+                    e.sync_now();
+                }
+            }
+            Msg::Sync(event) => self.sync_event(w, event)?,
+            Msg::Refresh => {
+                self.refresh_queued = false;
+                self.refresh(w);
+            }
+            Msg::Tick => {
+                let due = self.store.borrow_mut().wake_reminders()?;
+                if !due.is_empty() {
+                    self.notify(&due, "Rappel");
+                    self.push();
+                    self.refresh(w);
+                }
+                w.sidebar.set_status(&self.accounts, &self.states, self.last_sync);
+                self.set_status(w, None);
+            }
+
+            Msg::ToggleSidebar => w.split.set_show_sidebar(!w.split.shows_sidebar()),
+            Msg::FocusSearch => {
+                w.search.grab_focus();
+            }
+            Msg::Escape => {
+                let selected = w.list.selected();
+                if !self.search.is_empty() || w.search.has_focus() {
+                    w.search.set_text("");
+                    w.list.view.grab_focus();
+                } else if selected.len() > 1 {
+                    let keep: Vec<_> = self.open.into_iter().chain(selected).take(1).collect();
+                    w.list.select(&keep);
+                    self.selection(w, &keep)?;
+                }
+            }
+            Msg::PickFolder => {
+                let accounts: Vec<_> = w.list.selected().iter().filter_map(|id| w.list.row(*id)).map(|r| r.account_id).collect();
+                match accounts.first() {
+                    Some(a) if accounts.iter().all(|x| x == a) => dialogs::choose(root, "Déplacer vers…", dialogs::move_targets(&self.store.borrow(), *a), None, &self.sender),
+                    Some(_) => self.toast(w, "Sélectionne des messages d'un seul compte pour les déplacer"),
+                    None => {}
+                }
+            }
+            Msg::PickLabel => {
+                if let Some(m) = self.detail()? {
+                    let names = self.store.borrow().label_names(Some(m.row.account_id))?;
+                    let items = names
+                        .into_iter()
+                        .map(|n| (if m.labels.contains(&n) { format!("✓ {n}") } else { n.clone() }, Msg::Act(Act::Label(n))))
+                        .collect();
+                    dialogs::choose(root, "Étiqueter…", items, Some(|n| Msg::Act(Act::Label(n))), &self.sender);
+                }
+            }
+            Msg::PickCategory => {
+                if !w.list.selected().is_empty() {
+                    dialogs::classify(root, &self.sender);
+                }
+            }
+            Msg::PickReminder => {
+                if !w.list.selected().is_empty() {
+                    dialogs::snooze(root, &self.sender);
+                }
+            }
+            Msg::Preferences => dialogs::preferences(root, &self.store, &self.sender),
+            Msg::Shortcuts => dialogs::shortcuts(root),
+            Msg::AddAccount => dialogs::add_account(root, &self.store, &self.secrets, &self.sender),
+            Msg::RemoveAccount(id) => {
+                let account = self.store.borrow().account(id)?;
+                self.store.borrow_mut().delete_account(id)?;
+                let secrets = self.secrets.clone();
+                std::thread::spawn(move || {
+                    let done = epistola_sync::runtime().and_then(|r| r.block_on(secrets.delete(&account.secret_ref)));
+                    if let Err(e) = done {
+                        tracing::warn!("mot de passe non effacé du trousseau : {e}");
+                    }
+                });
+                let cache = self.paths.cache.join(id.to_string());
+                if cache.is_dir() {
+                    std::fs::remove_dir_all(cache)?;
+                }
+                self.sender.emit(Msg::AccountsChanged);
+            }
+            Msg::AccountsChanged => {
+                self.accounts = self.store.borrow().accounts()?;
+                self.states.retain(|id, _| self.accounts.iter().any(|a| a.id == *id));
+                if self.account.is_some_and(|a| !self.accounts.iter().any(|x| x.id == a)) {
+                    self.account = None;
+                }
+                if let Some(e) = &self.engine {
+                    e.reload_accounts();
+                }
+                self.refresh(w);
+            }
+            Msg::SettingsChanged => {
+                theme::apply(&self.setting("theme", "system"));
+                self.apply_density(w);
+            }
+            Msg::Toast(t) => self.toast(w, &t),
+        }
+        Ok(())
+    }
+
+    // --- Lecture de la base ------------------------------------------------
+
+    fn setting(&self, key: &str, default: &str) -> String {
+        self.store.borrow().setting(key).ok().flatten().unwrap_or_else(|| default.to_owned())
+    }
+
+    fn detail(&self) -> Result<Option<MessageDetail>, epistola_sync::Error> {
+        Ok(self.open.map(|id| self.store.borrow().message(id)).transpose()?)
+    }
+
+    /// Nouvelle vue : on repart du haut, sans message ouvert.
+    fn navigate(&mut self, w: &mut Widgets) {
+        self.limit = PAGE;
+        self.open = None;
+        w.list.select(&[]);
+        w.list.set_bulk(0);
+        w.reader.show_none();
+        self.refresh(w);
+    }
+
+    /// Regroupe les rafales de changements d'une synchro en un seul rafraîchissement.
+    fn queue_refresh(&mut self) {
+        if !self.refresh_queued {
+            self.refresh_queued = true;
+            let s = self.sender.clone();
+            glib::timeout_add_local_once(Duration::from_millis(200), move || s.emit(Msg::Refresh));
+        }
+    }
+
+    fn refresh(&mut self, w: &mut Widgets) {
+        match self.store.borrow().counts(self.account) {
+            Ok(c) => self.counts = c,
+            Err(e) => tracing::error!("{e}"),
+        }
+        w.sidebar.update(&self.accounts, self.account, &self.view, !self.search.is_empty(), &self.counts);
+        w.sidebar.set_status(&self.accounts, &self.states, self.last_sync);
+        self.set_status(w, None);
+        self.refresh_list(w);
+    }
+
+    fn refresh_list(&mut self, w: &mut Widgets) {
+        let searching = !self.search.is_empty();
+        let category = (self.view == View::Inbox && !searching).then_some(self.category);
+        let query = ListQuery { account: self.account, view: self.view.clone(), category, search: self.search.clone(), limit: self.limit };
+        let rows = match self.store.borrow().list(&query) {
+            Ok(r) => r,
+            Err(e) => return tracing::error!("{e}"),
+        };
+        let place = self.account.and_then(|id| self.accounts.iter().find(|a| a.id == id)).map_or("toutes les boîtes".to_owned(), |a| a.address.clone());
+        if searching {
+            let n = if rows.len() == self.limit { format!("{}+", rows.len()) } else { rows.len().to_string() };
+            w.list.set_header("Recherche", &format!("{n} résultat{} dans les messages téléchargés · {place}", if rows.len() > 1 { "s" } else { "" }), None);
+        } else {
+            let unread = self.counts.views.get(&self.view).copied().unwrap_or(0);
+            let subtitle = match self.view {
+                View::Inbox | View::Unread => format!("{unread} message{0} non lu{0} · {place}", if unread > 1 { "s" } else { "" }),
+                _ => place,
+            };
+            w.list.set_header(&self.view.title(), &subtitle, category);
+        }
+        let empty = match (&self.view, searching) {
+            _ if self.accounts.is_empty() => "Ajoute un compte pour commencer",
+            (_, true) => "Aucun résultat",
+            (View::Inbox, _) => "Rien ici, le bureau est propre",
+            _ => "Aucun message",
+        };
+        w.list.set_rows(rows, &self.accounts, &self.view, self.account.is_none(), empty);
+        let offline = self.accounts.iter().any(|a| matches!(self.states.get(&a.id), Some(AccountState::Offline(_))));
+        w.list.set_banner(offline.then_some("Hors ligne : les actions seront appliquées à la reconnexion"));
+        for b in &w.needs_selection {
+            b.set_sensitive(!w.list.selected().is_empty());
+        }
+    }
+
+    fn set_status(&self, w: &Widgets, link: Option<&str>) {
+        let n = self.counts.views.get(&View::Inbox).copied().unwrap_or(0);
+        w.status.set_label(&link.map_or_else(|| format!("{n} message{0} non lu{0}   ·   {1}", if n > 1 { "s" } else { "" }, updated(self.last_sync)), str::to_owned));
+    }
+
+    // --- Sélection et lecture ----------------------------------------------
+
+    fn selection(&mut self, w: &mut Widgets, ids: &[MessageId]) -> Outcome {
+        w.list.set_bulk(ids.len());
+        for b in &w.needs_selection {
+            b.set_sensitive(!ids.is_empty());
+        }
+        match ids {
+            [] => {
+                self.open = None;
+                w.reader.show_none();
+            }
+            [id] if self.open == Some(*id) && w.reader.root.visible_child_name().as_deref() == Some("message") => {}
+            [id] => {
+                self.open = Some(*id);
+                self.body_error = None;
+                w.reader.clear_reply();
+                let m = self.store.borrow().message(*id)?;
+                let spam = m.folder.role == Some(FolderRole::Spam);
+                let trusted = !spam && self.setting(&format!("images:{}", m.row.from.addr.to_lowercase()), "") == "1";
+                self.options = Options { images: trusted, ..Options::default() };
+                if !m.row.is_read && !spam {
+                    self.store.borrow_mut().apply(&[*id], &Action::SetRead(true))?;
+                    self.push();
+                    self.refresh(w);
+                }
+                self.show_open(w)?;
+                self.fetch_body(&m);
+            }
+            many => {
+                self.open = many.last().copied();
+                w.reader.show_many(many.len());
+            }
+        }
+        Ok(())
+    }
+
+    fn show_open(&mut self, w: &mut Widgets) -> Outcome {
+        if w.list.selected().len() > 1 {
+            return Ok(());
+        }
+        if let Some(m) = self.detail()? {
+            let thread = self.store.borrow().thread(&m)?;
+            w.reader.show(&m, &thread, self.options, self.body_error.as_deref());
+        }
+        Ok(())
+    }
+
+    fn fetch_body(&mut self, m: &MessageDetail) {
+        if m.body_state != "cached" {
+            match &self.engine {
+                Some(e) => e.fetch_body(m.row.account_id, m.row.id),
+                None => self.sender.emit(Msg::Sync(SyncEvent::BodyFailed(m.row.id, "Synchronisation indisponible".into()))),
+            }
+        }
+    }
+
+    fn attachment(&self, id: MessageId, part: usize) -> Result<(String, Vec<u8>), epistola_sync::Error> {
+        let missing = || epistola_sync::Error::Refused("Cette pièce jointe n'est pas disponible".into());
+        let m = self.store.borrow().message(id)?;
+        let a = m.attachments.iter().find(|a| a.part == part).ok_or_else(missing)?;
+        let raw = std::fs::read(m.eml_path.as_ref().ok_or_else(missing)?)?;
+        Ok((mime::safe_filename(&a.filename), mime::attachment_bytes(&raw, part).ok_or_else(missing)?))
+    }
+
+    // --- Gestes ------------------------------------------------------------
+
+    fn act(&mut self, w: &mut Widgets, root: &adw::ApplicationWindow, ids: Vec<MessageId>, act: Act) -> Outcome {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let rows: Vec<_> = ids.iter().filter_map(|id| w.list.row(*id)).cloned().collect();
+        let n = ids.len();
+        let plural = |one: &str, many: &str| if n == 1 { one.to_owned() } else { format!("{n} {many}") };
+        let (action, text) = match act {
+            Act::Archive => (Action::Move(Target::Archive), plural("Message archivé", "messages archivés")),
+            Act::Trash => (Action::Move(Target::Trash), plural("Message mis à la corbeille", "messages mis à la corbeille")),
+            Act::Spam => (Action::Move(Target::Spam), plural("Message classé en Pourriel", "messages classés en Pourriel")),
+            Act::NotSpam => (Action::Move(Target::Inbox), plural("Message remis en réception", "messages remis en réception")),
+            Act::MoveTo(f) => (Action::Move(Target::Folder(f)), plural("Message déplacé", "messages déplacés")),
+            Act::Snooze(t) => (
+                Action::Snooze(t),
+                t.map_or("Rappel annulé".into(), |t| format!("Rappel {}", text::full_time(t, now()))),
+            ),
+            // Tout le lot prend le même état : signalé si l'un ne l'est pas.
+            Act::ToggleFlag => (Action::SetFlagged(rows.iter().any(|r| !r.is_flagged)), String::new()),
+            Act::ToggleRead => (Action::SetRead(rows.iter().any(|r| !r.is_read)), String::new()),
+            Act::Label(name) => {
+                let add = {
+                    let s = self.store.borrow();
+                    ids.iter().any(|id| s.message(*id).is_ok_and(|m| !m.labels.contains(&name)))
+                };
+                (Action::Label { name: name.clone(), add }, format!("Étiquette {name} {}", if add { "ajoutée" } else { "retirée" }))
+            }
+            Act::Classify(c, mailbox) => return self.classify(w, &ids, c, mailbox),
+            Act::ToggleVip => {
+                for r in &rows {
+                    self.store.borrow().set_vip(&r.from.addr, !r.is_vip)?;
+                }
+                if let [r] = rows.as_slice() {
+                    self.toast(w, &format!("{} {}", r.from.display(), if r.is_vip { "retiré des VIP" } else { "ajouté aux VIP" }));
+                }
+                self.refresh(w);
+                return Ok(());
+            }
+            Act::DeleteForever => {
+                let ids = ids.clone();
+                dialogs::confirm(root, "Supprimer définitivement ?", "Cette suppression ne peut pas être annulée, ni ici ni sur le serveur.", "Supprimer", &self.sender, move || {
+                    Msg::ActOn(ids.clone(), Act::DeleteForeverConfirmed)
+                });
+                return Ok(());
+            }
+            Act::DeleteForeverConfirmed => (Action::DeleteForever, String::new()),
+        };
+
+        let next = w.list.neighbour(&ids);
+        let undo = self.store.borrow_mut().apply(&ids, &action)?;
+        self.push();
+        self.refresh(w);
+        if !text.is_empty() && !undo.is_empty() {
+            self.toast_undo(w, &text, Msg::Undo(undo));
+        }
+        let was_open = self.open.is_some_and(|o| ids.contains(&o));
+        if ids.iter().all(|id| w.list.row(*id).is_none()) {
+            if was_open {
+                let next: Vec<_> = next.into_iter().collect();
+                self.open = None;
+                w.list.select(&next);
+                self.selection(w, &next)?;
+            }
+        } else if was_open {
+            self.show_open(w)?;
+        }
+        Ok(())
+    }
+
+    fn classify(&mut self, w: &mut Widgets, ids: &[MessageId], category: Category, mailbox: Option<SmartMailbox>) -> Outcome {
+        for id in ids {
+            self.store.borrow_mut().classify_manually(*id, category, mailbox)?;
+        }
+        // La règle n'est retenue qu'avec un accord explicite.
+        if let [id] = ids {
+            let from = self.store.borrow().message(*id)?.row.from.addr;
+            let toast = adw::Toast::builder()
+                .title(glib::markup_escape_text(&format!("Toujours classer {from} en {} ?", category.label())))
+                .button_label("Oui")
+                .timeout(10)
+                .build();
+            let s = self.sender.clone();
+            toast.connect_button_clicked(move |_| s.emit(Msg::Learn(from.clone(), category, mailbox)));
+            w.toasts.add_toast(toast);
+        }
+        self.navigate(w);
+        Ok(())
+    }
+
+    fn push(&self) {
+        if let Some(e) = &self.engine {
+            e.push();
+        }
+    }
+
+    // --- Écriture ----------------------------------------------------------
+
+    fn default_account(&self) -> AccountId {
+        self.account.or(self.accounts.first().map(|a| a.id)).unwrap_or(0)
+    }
+
+    fn reply_draft(&self, m: &MessageDetail, kind: ReplyKind) -> Result<Draft, epistola_sync::Error> {
+        let raw = m.eml_path.as_ref().and_then(|p| std::fs::read(p).ok());
+        let original = Original {
+            message_id: m.message_id.clone(),
+            references: m.references.clone(),
+            from: m.row.from.clone(),
+            reply_to: raw.as_deref().map(|r| mime::parse_headers(r).reply_to).unwrap_or_default(),
+            to: m.row.to.clone(),
+            cc: m.cc.clone(),
+            subject: m.row.subject.clone(),
+            date: m.row.date,
+            text: m.text.clone().unwrap_or_else(|| m.row.snippet.clone()),
+        };
+        let own: Vec<String> = self.accounts.iter().map(|a| a.address.clone()).collect();
+        let mut d = reply(&original, kind, &own, now());
+        if kind == ReplyKind::Forward
+            && let Some(raw) = raw {
+                for a in m.attachments.iter().filter(|a| !a.is_inline) {
+                    let dir = self.paths.cache.join("transferts").join(format!("{}-{}", m.row.id, a.part));
+                    std::fs::create_dir_all(&dir)?;
+                    let file = dir.join(mime::safe_filename(&a.filename));
+                    std::fs::write(&file, mime::attachment_bytes(&raw, a.part).unwrap_or_default())?;
+                    d.attachments.push(file);
+                }
+            }
+        Ok(d)
+    }
+
+    fn compose(&self, root: &adw::ApplicationWindow, account: AccountId, draft: Draft, draft_id: Option<String>) -> Outcome {
+        if self.accounts.is_empty() {
+            return Err(epistola_sync::Error::Refused("Ajoute d'abord un compte".into()));
+        }
+        compose::open(root, &self.store, self.paths.outbox(), &self.sender, compose::Start { account, draft, draft_id });
+        Ok(())
+    }
+
+    fn resume_draft(&self, root: &adw::ApplicationWindow, m: &MessageDetail) -> Outcome {
+        let (draft, id) = epistola_sync::read_draft(&self.store.borrow(), m.row.id, &self.paths.cache)?;
+        self.compose(root, m.row.account_id, draft, id)
+    }
+
+    fn send(&mut self, w: &mut Widgets, account: AccountId, draft: Draft, draft_id: Option<String>) -> Outcome {
+        let delay: i64 = self.setting("undo_send", "5").parse().unwrap_or(5);
+        let pending = epistola_sync::queue_send(&mut self.store.borrow_mut(), &self.paths.outbox(), account, &draft, draft_id.clone(), delay)?;
+        self.push();
+        let to = draft.to.first().or(draft.cc.first()).or(draft.bcc.first()).map(|a| format_addresses(std::slice::from_ref(a))).unwrap_or_default();
+        let text = format!("Message pour {to} en cours d'envoi");
+        if delay > 0 {
+            let toast = adw::Toast::builder().title(glib::markup_escape_text(&text)).button_label("Annuler").timeout(delay as u32).build();
+            let s = self.sender.clone();
+            let draft = Box::new(draft);
+            toast.connect_button_clicked(move |_| s.emit(Msg::UndoSend { pending, account, draft: draft.clone(), draft_id: draft_id.clone() }));
+            w.toasts.add_toast(toast);
+        } else {
+            self.toast(w, &text);
+        }
+        Ok(())
+    }
+
+    // --- Retours -----------------------------------------------------------
+
+    fn sync_event(&mut self, w: &mut Widgets, event: SyncEvent) -> Outcome {
+        match event {
+            SyncEvent::State(id, state) => {
+                if state == AccountState::Connected {
+                    self.last_sync = Some(now());
+                }
+                let offline = |s: Option<&AccountState>| matches!(s, Some(AccountState::Offline(_)));
+                let changed = offline(self.states.get(&id)) != offline(Some(&state));
+                self.states.insert(id, state);
+                w.sidebar.set_status(&self.accounts, &self.states, self.last_sync);
+                self.set_status(w, None);
+                if changed {
+                    self.queue_refresh();
+                }
+            }
+            SyncEvent::Changed => self.queue_refresh(),
+            SyncEvent::NewMail(ids) => {
+                self.notify(&ids, "Nouveau message");
+                self.queue_refresh();
+            }
+            SyncEvent::BodyReady(id) => {
+                if self.open == Some(id) {
+                    self.show_open(w)?;
+                }
+                self.queue_refresh();
+            }
+            SyncEvent::BodyFailed(id, e) => {
+                if self.open == Some(id) {
+                    self.body_error = Some(e);
+                    self.show_open(w)?;
+                }
+            }
+            SyncEvent::ActionFailed(e) => self.toast(w, &e),
+        }
+        Ok(())
+    }
+
+    fn notify(&self, ids: &[MessageId], title: &str) {
+        let mode = self.setting("notify", "primary");
+        if mode == "none" {
+            return;
+        }
+        let store = self.store.borrow();
+        let rows: Vec<_> = ids
+            .iter()
+            .filter_map(|id| store.message(*id).ok())
+            .map(|m| m.row)
+            .filter(|r| title == "Rappel" || mode == "all" || r.is_vip || r.category == Some(Category::Primary))
+            .collect();
+        let app = relm4::main_application();
+        if rows.len() > 3 {
+            let n = gio::Notification::new(&format!("{} nouveaux messages", rows.len()));
+            app.send_notification(Some("new-mail"), &n);
+            return;
+        }
+        for r in rows {
+            let n = gio::Notification::new(&if title == "Rappel" { format!("Rappel : {}", r.from.display()) } else { r.from.display().to_owned() });
+            n.set_body(Some(&r.subject));
+            n.set_default_action_and_target_value("app.open-message", Some(&r.id.to_variant()));
+            app.send_notification(Some(&format!("mail-{}", r.id)), &n);
+        }
+    }
+
+    fn toast(&self, w: &Widgets, text: &str) {
+        w.toasts.add_toast(adw::Toast::new(&glib::markup_escape_text(text)));
+    }
+
+    fn toast_undo(&self, w: &Widgets, text: &str, undo: Msg) {
+        let t = adw::Toast::builder().title(glib::markup_escape_text(text)).button_label("Annuler").timeout(5).build();
+        let s = self.sender.clone();
+        t.connect_button_clicked(move |_| s.emit(undo.clone()));
+        w.toasts.add_toast(t);
+    }
+
+    fn apply_density(&self, w: &Widgets) {
+        if self.setting("density", "comfortable") == "compact" {
+            w.list.root.add_css_class("ep-compact");
+        } else {
+            w.list.root.remove_css_class("ep-compact");
+        }
+    }
+
+    fn open_link(&self, root: &adw::ApplicationWindow, uri: &str) {
+        let scheme = uri.split(':').next().unwrap_or("").to_ascii_lowercase();
+        if scheme == "mailto" {
+            let to = uri[7..].split('?').next().unwrap_or("");
+            let to = glib::Uri::unescape_string(to, None::<&str>).map(|s| s.to_string()).unwrap_or_default();
+            let draft = Draft { to: epistola_core::compose::parse_addresses(&to).unwrap_or_default(), ..Default::default() };
+            if let Err(e) = self.compose(root, self.default_account(), draft, None) {
+                self.sender.emit(Msg::Toast(e.to_string()));
+            }
+            return;
+        }
+        // Un mail ne doit pouvoir lancer ni fichier local ni autre application.
+        if !matches!(scheme.as_str(), "http" | "https") {
+            return self.sender.emit(Msg::Toast("Lien d'un type inhabituel, non ouvert".into()));
+        }
+        let s = self.sender.clone();
+        gtk::UriLauncher::new(uri).launch(Some(root), gio::Cancellable::NONE, move |r| {
+            if let Err(e) = r {
+                s.emit(Msg::Toast(format!("Ouverture impossible : {e}")));
+            }
+        });
+    }
+}
+
+fn risky(name: &str) -> bool {
+    let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    ["sh", "desktop", "exe", "msi", "bat", "cmd", "com", "scr", "js", "vbs", "jar", "appimage", "run", "py", "pl", "ps1", "lnk", "deb", "rpm", "flatpakref", "html", "htm", "svg"].contains(&ext.as_str())
+}
+
+// --- Construction de la fenêtre ---------------------------------------------
+
+fn build(root: &adw::ApplicationWindow, s: &Sender<Msg>, list_width: i32) -> Widgets {
+    let bar = gtk::Box::builder().css_classes(["ep-toolbar"]).build();
+    let brand = gtk::Box::builder().spacing(10).valign(gtk::Align::Center).margin_end(26).build();
+    brand.append(&gtk::Image::builder().icon_name(APP_ID).pixel_size(46).build());
+    let name = label("Epistola", &["serif", "ep-brand"]);
+    brand.append(&name);
+    bar.append(&brand);
+
+    type Tool = (&'static str, &'static str, &'static str, Msg, bool);
+    let groups: [Vec<Tool>; 3] = [
+        vec![
+            ("Boîtes", "sidebar-show-symbolic", "Afficher ou masquer la colonne (F9)", Msg::ToggleSidebar, false),
+            ("Relever", "view-refresh-symbolic", "Relever le courrier (F5)", Msg::SyncNow, false),
+            ("Nouveau", "document-edit-symbolic", "Nouveau message (Ctrl+N)", Msg::New, false),
+        ],
+        vec![
+            ("Supprimer", "user-trash-symbolic", "Mettre à la corbeille (Suppr)", Msg::Act(Act::Trash), true),
+            ("Archiver", "epistola-archive-symbolic", "Archiver (E)", Msg::Act(Act::Archive), true),
+            ("Indésirable", "dialog-warning-symbolic", "Classer en Pourriel", Msg::Act(Act::Spam), true),
+        ],
+        vec![
+            ("Répondre", "mail-reply-sender-symbolic", "Répondre (Ctrl+R)", Msg::Reply(ReplyKind::Sender), true),
+            ("À tous", "mail-reply-all-symbolic", "Répondre à tous (Ctrl+Maj+R)", Msg::Reply(ReplyKind::All), true),
+            ("Transférer", "mail-forward-symbolic", "Transférer (Ctrl+L)", Msg::Reply(ReplyKind::Forward), true),
+            ("Signaler", "epistola-flag-symbolic", "Signaler (F)", Msg::Act(Act::ToggleFlag), true),
+            ("Rappeler", "alarm-symbolic", "Rappeler plus tard (S)", Msg::PickReminder, true),
+        ],
+    ];
+    let mut needs_selection = Vec::new();
+    let mut tools = Vec::new();
+    for (i, group) in groups.into_iter().enumerate() {
+        if i > 0 {
+            bar.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        }
+        for (text, icon, tip, msg, selection) in group {
+            let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            content.append(&gtk::Image::from_icon_name(icon));
+            content.append(&gtk::Label::new(Some(text)));
+            let b = gtk::Button::builder().css_classes(["ep-tool"]).child(&content).tooltip_text(tip).valign(gtk::Align::Center).build();
+            b.update_property(&[gtk::accessible::Property::Label(text)]);
+            on_click(&b, s, move || msg.clone());
+            bar.append(&b);
+            if selection {
+                needs_selection.push(b.clone());
+            }
+            tools.push(b);
+        }
+    }
+    bar.append(&gtk::Box::builder().hexpand(true).build());
+    let search = gtk::SearchEntry::builder().placeholder_text("Rechercher").css_classes(["ep-search"]).valign(gtk::Align::Center).width_request(300).search_delay(180).tooltip_text("from: subject: is:unread has:attachment before: larger: -exclu (a OR b)").build();
+    let s2 = s.clone();
+    search.connect_search_changed(move |e| s2.emit(Msg::Search(e.text().into())));
+    let s2 = s.clone();
+    search.connect_stop_search(move |_| s2.emit(Msg::Escape));
+    let s2 = s.clone();
+    search.connect_activate(move |_| s2.emit(Msg::Step(0)));
+    bar.append(&search);
+    bar.append(&gtk::WindowControls::builder().side(gtk::PackType::End).margin_start(12).valign(gtk::Align::Center).build());
+
+    let sidebar = Sidebar::new(s);
+    let list = MessageList::new(s);
+    let reader = Reader::new(s);
+    let paned = gtk::Paned::builder().start_child(&list.root).end_child(&reader.root).position(list_width).resize_start_child(false).shrink_start_child(false).shrink_end_child(false).build();
+    let split = adw::OverlaySplitView::builder().sidebar(&sidebar.root).content(&paned).min_sidebar_width(308.0).max_sidebar_width(308.0).vexpand(true).build();
+
+    let status_bar = gtk::Box::builder().css_classes(["ep-status"]).build();
+    let status = ellipsis("", &[]);
+    status.set_hexpand(true);
+    status_bar.append(&status);
+    let hints = ellipsis("Ctrl+N Nouveau · Ctrl+R Répondre · Suppr · E Archiver · Ctrl+? Raccourcis", &[]);
+    status_bar.append(&hints);
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    content.append(&gtk::WindowHandle::builder().child(&bar).build());
+    content.append(&split);
+    content.append(&status_bar);
+    let toasts = adw::ToastOverlay::new();
+    toasts.set_child(Some(&content));
+    root.set_content(Some(&toasts));
+
+    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1420px").expect("condition constante"));
+    narrow.add_setter(&search, "width-request", Some(&180.to_value()));
+    narrow.add_setter(&name, "visible", Some(&false.to_value()));
+    narrow.add_setter(&paned, "position", Some(&440.to_value()));
+    let spare = [tools[7].clone(), tools[9].clone()];
+    // Un seul point de rupture est actif à la fois : les deux resserrent la barre.
+    root.connect_current_breakpoint_notify(move |w| {
+        for b in &tools {
+            if w.current_breakpoint().is_some() { b.add_css_class("compact") } else { b.remove_css_class("compact") }
+        }
+    });
+    root.add_breakpoint(narrow);
+    let small = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1180px").expect("condition constante"));
+    small.add_setter(&split, "collapsed", Some(&true.to_value()));
+    small.add_setter(&search, "width-request", Some(&150.to_value()));
+    small.add_setter(&name, "visible", Some(&false.to_value()));
+    small.add_setter(&paned, "position", Some(&440.to_value()));
+    // Ces deux gestes restent au clavier et dans le panneau de lecture.
+    for b in [&spare[0], &spare[1]] {
+        small.add_setter(b, "visible", Some(&false.to_value()));
+    }
+    small.add_setter(&hints, "visible", Some(&false.to_value()));
+    root.add_breakpoint(small);
+
+    Widgets { toasts, split, sidebar, list, reader, search, status, needs_selection }
+}
+
+fn actions(root: &adw::ApplicationWindow, s: &Sender<Msg>) {
+    let app = relm4::main_application();
+    let list: Vec<(&str, Msg, &[&str])> = vec![
+        ("new", Msg::New, &["<Ctrl>n"]),
+        ("reply", Msg::Reply(ReplyKind::Sender), &["<Ctrl>r"]),
+        ("reply-all", Msg::Reply(ReplyKind::All), &["<Ctrl><Shift>r"]),
+        ("forward", Msg::Reply(ReplyKind::Forward), &["<Ctrl>l"]),
+        ("archive", Msg::Act(Act::Archive), &["<Ctrl><Shift>a"]),
+        ("trash", Msg::Act(Act::Trash), &[]),
+        ("spam", Msg::Act(Act::Spam), &[]),
+        ("not-spam", Msg::Act(Act::NotSpam), &[]),
+        ("delete-forever", Msg::Act(Act::DeleteForever), &[]),
+        ("flag", Msg::Act(Act::ToggleFlag), &[]),
+        ("read", Msg::Act(Act::ToggleRead), &[]),
+        ("vip", Msg::Act(Act::ToggleVip), &[]),
+        ("snooze-pick", Msg::PickReminder, &[]),
+        ("move", Msg::PickFolder, &[]),
+        ("label", Msg::PickLabel, &[]),
+        ("classify", Msg::PickCategory, &[]),
+        ("toggle-text", Msg::Reading(|o| o.force_text ^= true), &[]),
+        ("toggle-original", Msg::Reading(|o| o.original ^= true), &[]),
+        ("show-source", Msg::ShowSource, &[]),
+        ("search", Msg::FocusSearch, &["<Ctrl>k", "<Ctrl>f"]),
+        ("sync", Msg::SyncNow, &["F5"]),
+        ("sidebar", Msg::ToggleSidebar, &["F9"]),
+        ("preferences", Msg::Preferences, &["<Ctrl>comma"]),
+        ("shortcuts", Msg::Shortcuts, &["<Ctrl>question"]),
+    ];
+    for (name, msg, accels) in list {
+        let a = gio::SimpleAction::new(name, None);
+        let s = s.clone();
+        a.connect_activate(move |_, _| s.emit(msg.clone()));
+        root.add_action(&a);
+        app.set_accels_for_action(&format!("win.{name}"), accels);
+    }
+    let open = gio::SimpleAction::new("open-message", Some(glib::VariantTy::INT64));
+    let s = s.clone();
+    open.connect_activate(move |_, id| {
+        if let Some(id) = id.and_then(|v| v.get::<i64>()) {
+            s.emit(Msg::OpenMessage(id));
+        }
+    });
+    app.add_action(&open);
+}
+
+/// Raccourcis à une touche, muets pendant la saisie.
+fn keys(root: &adw::ApplicationWindow, s: &Sender<Msg>) {
+    let c = gtk::EventControllerKey::new();
+    let (s, window) = (s.clone(), root.downgrade());
+    c.connect_key_pressed(move |_, key, _, state| {
+        use gtk::gdk::{Key, ModifierType as M};
+        let Some(window) = window.upgrade() else { return glib::Propagation::Proceed };
+        let mods = state & (M::CONTROL_MASK | M::ALT_MASK | M::SHIFT_MASK | M::SUPER_MASK);
+        let typing = gtk::prelude::GtkWindowExt::focus(&window).is_some_and(|f| f.is::<gtk::Editable>() || f.is::<gtk::TextView>());
+        if typing && key != Key::Escape {
+            return glib::Propagation::Proceed;
+        }
+        let msg = if mods.is_empty() {
+            match key {
+                Key::j | Key::Down => Msg::Step(1),
+                Key::k | Key::Up => Msg::Step(-1),
+                Key::e => Msg::Act(Act::Archive),
+                Key::Delete => Msg::Act(Act::Trash),
+                Key::f => Msg::Act(Act::ToggleFlag),
+                Key::u => Msg::Act(Act::ToggleRead),
+                Key::s => Msg::PickReminder,
+                Key::slash => Msg::FocusSearch,
+                Key::Escape => Msg::Escape,
+                _ => return glib::Propagation::Proceed,
+            }
+        } else if mods == M::SHIFT_MASK {
+            match key {
+                Key::Delete => Msg::Act(Act::DeleteForever),
+                // « / » demande Maj sur un clavier français.
+                Key::slash => Msg::FocusSearch,
+                _ => return glib::Propagation::Proceed,
+            }
+        } else if mods == M::CONTROL_MASK && key == Key::a {
+            Msg::SelectAll
+        } else if mods.contains(M::ALT_MASK) {
+            // AZERTY : les chiffres du haut arrivent comme « & é " ' ( - è _ ç ».
+            let digits = [Key::ampersand, Key::eacute, Key::quotedbl, Key::apostrophe, Key::parenleft, Key::minus, Key::egrave, Key::underscore, Key::ccedilla];
+            let n = key.to_unicode().and_then(|c| c.to_digit(10)).map(|n| n as usize).or_else(|| digits.iter().position(|d| *d == key).map(|i| i + 1)).or((key == Key::agrave).then_some(0));
+            match n {
+                Some(n) => Msg::AccountNumber(n),
+                None => return glib::Propagation::Proceed,
+            }
+        } else {
+            return glib::Propagation::Proceed;
+        };
+        s.emit(msg);
+        glib::Propagation::Stop
+    });
+    root.add_controller(c);
+}

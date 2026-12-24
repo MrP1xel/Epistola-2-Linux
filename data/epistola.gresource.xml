@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gresources>
+  <gresource prefix="/io/github/mrp1xel/Epistola2">
+    <file>style.css</file>
+    <file>icons/scalable/actions/epistola-inbox-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-archive-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-flag-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-receipt-symbolic.svg</file>
+    <file>icons/scalable/apps/io.github.mrp1xel.Epistola2.svg</file>
+  </gresource>
+</gresources>

@@ -303,6 +303,19 @@ impl Store {
         Ok(())
     }
 
+    pub fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<String>> {
+        self.db
+            .prepare_cached("SELECT substr(key, length(?1) + 1) FROM settings WHERE substr(key, 1, length(?1)) = ?1 ORDER BY key")?
+            .query_map([prefix], |r| r.get(0))?
+            .map(|r| r.map_err(Into::into))
+            .collect()
+    }
+
+    pub fn remove_setting(&self, key: &str) -> Result<()> {
+        self.db.execute("DELETE FROM settings WHERE key = ?1", [key])?;
+        Ok(())
+    }
+
     pub fn set_vip(&self, address: &str, vip: bool) -> Result<()> {
         let sql = if vip { "INSERT OR IGNORE INTO vip_senders (address) VALUES (?1)" } else { "DELETE FROM vip_senders WHERE address = ?1" };
         self.db.execute(sql, [address.to_lowercase()])?;

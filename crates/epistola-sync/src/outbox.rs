@@ -174,14 +174,14 @@ mod tests {
     #[test]
     fn bcc_stays_out_of_sent_mail_but_in_drafts() {
         let d = Draft { bcc: vec![Address::new(None, "secret@x.test")], subject: "Été".into(), body: "**Oui**\nnon".into(), in_reply_to: Some("1@x".into()), references: vec!["0@x".into(), "1@x".into()], ..Default::default() };
-        let from = Address::new(Some("Jérôme"), "moi@x.test");
+        let from = Address::new(Some("Zoé"), "moi@x.test");
         let sent = build(&from, &d, "2@x", false).unwrap();
         assert!(!String::from_utf8_lossy(&sent).contains("secret"));
         let p = mime::parse(&sent).unwrap();
         assert_eq!(p.headers.message_id.as_deref(), Some("2@x"));
         assert_eq!(p.headers.references, ["0@x", "1@x"]);
         assert_eq!(p.headers.subject, "Été");
-        assert_eq!(p.headers.from.name.as_deref(), Some("Jérôme"));
+        assert_eq!(p.headers.from.name.as_deref(), Some("Zoé"));
         assert!(p.html.unwrap().contains("<strong>Oui</strong>"));
         assert_eq!(mime::bcc(&build(&from, &d, "2@x", true).unwrap())[0].addr, "secret@x.test");
     }

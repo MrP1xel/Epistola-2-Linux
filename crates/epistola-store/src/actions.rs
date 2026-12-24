@@ -339,14 +339,13 @@ impl Store {
 
     pub fn pending_done(&mut self, action: &PendingAction) -> Result<()> {
         let tx = self.db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if let (PendingKind::Move { at, to }, Some(id)) = (&action.kind, action.message_id) {
-            if at.header_id.is_none() {
+        if let (PendingKind::Move { at, to }, Some(id)) = (&action.kind, action.message_id)
+            && at.header_id.is_none() {
                 // Sans Message-ID, la copie locale ne pourrait pas être rapprochée :
                 // la synchro du dossier d'arrivée la ramènera.
                 tx.execute("DELETE FROM messages WHERE id = ?1 AND uid IS NULL", [id])?;
                 recount(&tx, *to)?;
             }
-        }
         tx.execute("DELETE FROM pending_actions WHERE id = ?1", [action.id])?;
         tx.commit()?;
         Ok(())

@@ -1,0 +1,454 @@
+//! Panneau de lecture. Le HTML passe par une vue web verrouillée.
+
+use crate::app::{Act, Msg};
+use crate::widgets::*;
+use epistola_core::compose::{ReplyKind, format_addresses};
+use epistola_core::html::{RenderOptions, render};
+use epistola_core::{FolderRole, ics, mime, text};
+use epistola_store::{MessageDetail, ThreadItem};
+use relm4::gtk::{self, gdk, gio, glib, prelude::*};
+use relm4::{Sender, adw};
+use std::collections::HashMap;
+use webkit6::prelude::*;
+
+/// Ce qui dépend des gestes de lecture, remis à zéro à chaque message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Options {
+    pub images: bool,
+    pub original: bool,
+    pub force_text: bool,
+    pub thread_open: bool,
+    pub details: bool,
+    pub hide_invitation: bool,
+}
+
+pub struct Reader {
+    pub root: gtk::Stack,
+    content: gtk::Box,
+    many: gtk::Label,
+    pub reply: gtk::Entry,
+    reply_bar: gtk::Box,
+    head: gtk::Box,
+    middle: gtk::Box,
+    tail: gtk::Box,
+    web: Option<(webkit6::WebView, webkit6::NetworkSession)>,
+    sender: Sender<Msg>,
+}
+
+impl Reader {
+    pub fn new(sender: &Sender<Msg>) -> Self {
+        let root = gtk::Stack::builder().css_classes(["ep-reader"]).width_request(420).hexpand(true).build();
+        let empty = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(16).valign(gtk::Align::Center).build();
+        empty.append(&gtk::Image::builder().icon_name(crate::APP_ID).pixel_size(84).build());
+        empty.append(&gtk::Label::builder().label("Sélectionne un message").css_classes(["meta"]).build());
+        root.add_named(&empty, Some("empty"));
+        let many = gtk::Label::builder().css_classes(["serif", "ep-list-title"]).build();
+        root.add_named(&many, Some("many"));
+
+        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(22).margin_start(40).margin_end(40).margin_bottom(26).build();
+        let head = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let middle = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(20).build();
+        let tail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(16).build();
+        let reply_bar = gtk::Box::builder().css_classes(["ep-quickreply"]).spacing(8).valign(gtk::Align::End).vexpand(false).margin_top(18).build();
+        let reply = gtk::Entry::builder().hexpand(true).build();
+        let send = gtk::Button::builder().label("Envoyer").css_classes(["ep-send"]).build();
+        let (s, r) = (sender.clone(), reply.clone());
+        let submit = move || {
+            if !r.text().trim().is_empty() {
+                s.emit(Msg::QuickReply(r.text().into()));
+            }
+        };
+        let on_enter = submit.clone();
+        reply.connect_activate(move |_| on_enter());
+        send.connect_clicked(move |_| submit());
+        reply_bar.append(&reply);
+        reply_bar.append(&icon_button("view-more-horizontal-symbolic", "Continuer dans la fenêtre de rédaction", sender, || Msg::ExpandReply));
+        reply_bar.append(&send);
+        // Tout défile ensemble ; seule la réponse rapide reste en place.
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for w in [&head, &middle, &tail] {
+            page.append(w);
+        }
+        content.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&page).build());
+        content.append(&reply_bar);
+        root.add_named(&content, Some("message"));
+        Self { root, content, many, reply, reply_bar, head, middle, tail, web: None, sender: sender.clone() }
+    }
+
+    pub fn show_none(&self) {
+        self.root.set_visible_child_name("empty");
+    }
+
+    pub fn show_many(&self, count: usize) {
+        self.many.set_label(&format!("{count} messages sélectionnés"));
+        self.root.set_visible_child_name("many");
+    }
+
+    pub fn show(&mut self, m: &MessageDetail, thread: &[ThreadItem], o: Options, error: Option<&str>) {
+        let now = epistola_store::now();
+        for b in [&self.head, &self.middle, &self.tail] {
+            clear(b);
+        }
+        self.root.set_visible_child_name("message");
+        let s = &self.sender.clone();
+        let spam = m.folder.role == Some(FolderRole::Spam);
+
+        // --- En-tête
+        let subject = label(if m.row.subject.is_empty() { "(sans objet)" } else { &m.row.subject }, &["serif", "ep-subject"]);
+        subject.set_wrap(true);
+        subject.set_lines(3);
+        subject.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        subject.set_selectable(true);
+        subject.set_focusable(false);
+        self.head.append(&subject);
+        let line = gtk::Box::builder().spacing(15).margin_top(10).margin_bottom(16).build();
+        line.append(
+            &gtk::CenterBox::builder().css_classes(["ep-avatar"]).valign(gtk::Align::Center)
+                .center_widget(&gtk::Label::new(Some(&initials(m.row.from.display())))).build(),
+        );
+        let who = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).valign(gtk::Align::Center).hexpand(true).build();
+        let names = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        names.append(&ellipsis(m.row.from.display(), &["ep-sender"]));
+        if m.row.from.name.is_some() {
+            names.append(&ellipsis(&m.row.from.addr, &["meta"]));
+        }
+        who.append(&names);
+        let to = m.row.to.iter().map(|a| a.addr.as_str()).collect::<Vec<_>>().join(", ");
+        let meta = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        meta.append(&ellipsis(&format!("À : {} · {}", if to.is_empty() { "—" } else { &to }, text::full_time(m.row.date, now)), &["meta"]));
+        let details = link_button(if o.details { "Masquer" } else { "Détails" }, s, || Msg::Reading(|o| o.details ^= true));
+        meta.append(&details);
+        who.append(&meta);
+        line.append(&who);
+        let tools = gtk::Box::builder().spacing(4).build();
+        tools.append(&icon_button("mail-reply-sender-symbolic", "Répondre (Ctrl+R)", s, || Msg::Reply(ReplyKind::Sender)));
+        tools.append(&icon_button("mail-forward-symbolic", "Transférer (Ctrl+L)", s, || Msg::Reply(ReplyKind::Forward)));
+        tools.append(&icon_button("epistola-flag-symbolic", if m.row.is_flagged { "Ne plus signaler (F)" } else { "Signaler (F)" }, s, || Msg::Act(Act::ToggleFlag)));
+        tools.append(&icon_button("mail-unread-symbolic", "Marquer non lu (U)", s, || Msg::Act(Act::ToggleRead)));
+        tools.append(&self.menu(m, o));
+        line.append(&tools);
+        self.head.append(&line);
+        if o.details {
+            let mut lines = vec![format!("De : {}", format_addresses(std::slice::from_ref(&m.row.from))), format!("À : {}", format_addresses(&m.row.to))];
+            if !m.cc.is_empty() {
+                lines.push(format!("Cc : {}", format_addresses(&m.cc)));
+            }
+            lines.push(format!("Dossier : {}", m.folder.display_name));
+            if !m.labels.is_empty() {
+                lines.push(format!("Étiquettes : {}", m.labels.join(", ")));
+            }
+            if let (Some(c), Some(r)) = (m.row.category, &m.row.reason) {
+                lines.push(format!("Classement : {} ({r})", c.label()));
+            }
+            if let Some(id) = &m.message_id {
+                lines.push(format!("Message-ID : {id}"));
+            }
+            let l = label(&lines.join("\n"), &["meta"]);
+            l.set_wrap(true);
+            l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            l.set_selectable(true);
+            l.set_margin_bottom(14);
+            self.head.append(&l);
+        }
+        self.head.append(&gtk::Box::builder().css_classes(["ep-rule"]).build());
+
+        if spam {
+            let reason = "Ce message est dans le Pourriel. Les images distantes sont bloquées, méfie-toi de ses liens.";
+            self.head.append(&banner(reason, &[
+                link_button("Pas un pourriel", s, || Msg::Act(Act::NotSpam)),
+                link_button("Supprimer définitivement", s, || Msg::Act(Act::DeleteForever)),
+            ]));
+        }
+
+        // --- Fil
+        if let Some(last) = thread.last() {
+            let card = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).css_classes(["ep-card"]).margin_top(20).build();
+            if o.thread_open {
+                for t in thread {
+                    let part = gtk::Box::new(gtk::Orientation::Vertical, 3);
+                    part.append(&label(&format!("{} · {}", t.from.display(), text::full_time(t.date, now)), &["ep-day-line", "meta"]));
+                    let body = label(t.text.as_deref().unwrap_or(&t.snippet).trim(), &[]);
+                    body.set_wrap(true);
+                    body.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                    body.set_selectable(true);
+                    part.append(&body);
+                    card.append(&part);
+                }
+                card.append(&link_button("Replier le fil", s, || Msg::Reading(|o| o.thread_open = false)));
+                self.head.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).propagate_natural_height(true).max_content_height(280).child(&card).build());
+            } else {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                let mut when = text::full_time(last.date, now);
+                if let Some(c) = when.get_mut(0..1) {
+                    c.make_ascii_uppercase();
+                }
+                let l = ellipsis(&format!("{when} · {} — {}", last.from.display(), last.snippet), &["meta"]);
+                l.set_wrap(true);
+                l.set_lines(2);
+                l.set_hexpand(true);
+                row.append(&l);
+                row.append(&link_button("Afficher le fil", s, || Msg::Reading(|o| o.thread_open = true)));
+                card.append(&row);
+                self.head.append(&card);
+            }
+        }
+
+        // --- Corps
+        let html = m.html.as_deref().filter(|_| !o.force_text);
+        self.middle.set_vexpand(html.is_some());
+        if let Some(e) = error {
+            self.middle.append(&banner(e, &[link_button("Réessayer", s, || Msg::RetryBody)]));
+        } else if m.body_state != "cached" {
+            let wait = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            wait.append(&gtk::Spinner::builder().spinning(true).build());
+            wait.append(&label("Téléchargement du message…", &["meta"]));
+            self.middle.append(&wait);
+        } else if let Some(raw) = html {
+            let inline = m.eml_path.as_ref().filter(|_| raw.contains("cid:")).and_then(|p| std::fs::read(p).ok()).map(|r| mime::inline_images(&r)).unwrap_or_default();
+            self.show_html(raw, &inline, o);
+        } else {
+            self.show_text(m.text.as_deref().unwrap_or_default());
+        }
+
+        // --- Pièces jointes et invitation
+        let files: Vec<_> = m.attachments.iter().filter(|a| !a.is_inline && a.mime_type != "text/calendar").collect();
+        if !files.is_empty() {
+            let flow = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).column_spacing(16).row_spacing(10).homogeneous(true).min_children_per_line(1).max_children_per_line(2).build();
+            for a in &files {
+                flow.append(&self.file(a, m.row.id));
+            }
+            self.tail.append(&flow);
+        }
+        if let Some(event) = m.attachments.iter().find(|a| matches!(a.mime_type.as_str(), "text/calendar" | "application/ics")).filter(|_| !o.hide_invitation) {
+            let bytes = m.eml_path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|raw| mime::attachment_bytes(&raw, event.part));
+            if let Some(i) = bytes.and_then(|b| ics::parse(&String::from_utf8_lossy(&b))) {
+                let (id, part) = (m.row.id, event.part);
+                self.tail.append(&banner(&format!("Invitation détectée : {}", i.describe(now)), &[
+                    link_button("Ajouter au calendrier", s, move || Msg::OpenAttachment(id, part)),
+                    link_button("Masquer", s, || Msg::Reading(|o| o.hide_invitation = true)),
+                ]));
+            }
+        }
+        let can_reply = !spam && !matches!(m.folder.role, Some(FolderRole::Drafts | FolderRole::Trash));
+        self.reply_bar.set_visible(can_reply);
+        let target = if m.folder.role == Some(FolderRole::Sent) { m.row.to.first().unwrap_or(&m.row.from) } else { &m.row.from };
+        self.reply.set_placeholder_text(Some(&format!("Répondre à {}…", target.display())));
+    }
+
+    fn menu(&self, m: &MessageDetail, o: Options) -> gtk::MenuButton {
+        let menu = gio::Menu::new();
+        let reading = gio::Menu::new();
+        if m.html.is_some() {
+            reading.append(Some(if o.force_text { "Afficher la version HTML" } else { "Afficher la version texte" }), Some("win.toggle-text"));
+            reading.append(Some(if o.original { "Adapter au thème sombre" } else { "Voir l'original" }), Some("win.toggle-original"));
+        }
+        if m.eml_path.is_some() {
+            reading.append(Some("Afficher la source"), Some("win.show-source"));
+        }
+        menu.append_section(None, &reading);
+        menu.append_section(None, &message_menu(m.folder.role));
+        gtk::MenuButton::builder().icon_name("view-more-symbolic").menu_model(&menu).css_classes(["ep-icon"]).valign(gtk::Align::Center).tooltip_text("Autres actions").build()
+    }
+
+    fn file(&self, a: &epistola_core::Attachment, id: i64) -> gtk::Box {
+        let kind = match a.mime_type.as_str() {
+            "application/pdf" => "PDF",
+            t if t.starts_with("image/") => "Image",
+            t if t.contains("spreadsheet") || t.contains("excel") => "Tableur",
+            t if t.contains("wordprocessing") || t.contains("msword") => "Document",
+            t if t.starts_with("text/") => "Texte",
+            "message/rfc822" => "Message",
+            _ => "Fichier",
+        };
+        let row = gtk::Box::builder().css_classes(["ep-file"]).spacing(14).build();
+        row.append(&gtk::CenterBox::builder().css_classes(["icon"]).center_widget(&gtk::Image::from_icon_name("x-office-document-symbolic")).build());
+        let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).valign(gtk::Align::Center).hexpand(true).build();
+        let name = gtk::Label::builder().label(&a.filename).xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).css_classes(["name"]).tooltip_text(&a.filename).build();
+        texts.append(&name);
+        texts.append(&label(&format!("{kind} · {}", text::human_size(a.size)), &["meta"]));
+        row.append(&texts);
+        let part = a.part;
+        row.append(&icon_button("document-open-symbolic", "Ouvrir", &self.sender, move || Msg::OpenAttachment(id, part)));
+        row.append(&icon_button("document-save-symbolic", "Enregistrer sous…", &self.sender, move || Msg::SaveAttachment(id, part)));
+        row
+    }
+
+    fn show_text(&self, body: &str) {
+        let l = gtk::Label::builder().xalign(0.0).yalign(0.0).wrap(true).wrap_mode(gtk::pango::WrapMode::WordChar).selectable(true).css_classes(["ep-body"]).build();
+        l.set_markup(&linkify(body.trim_end()));
+        let attributes = gtk::pango::AttrList::new();
+        attributes.insert(gtk::pango::AttrFloat::new_line_height(1.35));
+        l.set_attributes(Some(&attributes));
+        l.set_focusable(false);
+        let s = self.sender.clone();
+        l.connect_activate_link(move |_, uri| {
+            s.emit(Msg::OpenLink(uri.to_owned()));
+            glib::Propagation::Stop
+        });
+        let clamp = adw::Clamp::builder().maximum_size(760).tightening_threshold(760).halign(gtk::Align::Fill).child(&l).build();
+        self.middle.append(&left(&clamp));
+    }
+
+    fn show_html(&mut self, raw: &str, inline: &HashMap<String, String>, o: Options) {
+        let dark = adw::StyleManager::default().is_dark() && !o.original;
+        let page = render(raw, inline, RenderOptions { remote_images: o.images, dark });
+        if page.blocked_images {
+            self.middle.append(&banner("Images distantes bloquées", &[
+                link_button("Afficher", &self.sender, || Msg::Reading(|o| o.images = true)),
+                link_button("Toujours pour cet expéditeur", &self.sender, || Msg::AlwaysImages),
+            ]));
+        }
+        if self.web.is_none() {
+            self.web = Some(web_view(&self.sender));
+        }
+        let (view, session) = self.web.as_ref().expect("créée ci-dessus");
+        // Deuxième barrière : sans accord, tout le trafic part vers un port fermé.
+        if o.images {
+            session.set_proxy_settings(webkit6::NetworkProxyMode::Default, None);
+        } else {
+            let dead = webkit6::NetworkProxySettings::new(Some("http://127.0.0.1:9"), &[]);
+            session.set_proxy_settings(webkit6::NetworkProxyMode::Custom, Some(&dead));
+        }
+        let background = if adw::StyleManager::default().is_dark() && !o.original { "#1C1611" } else { "#FFFDF6" };
+        view.set_background_color(&gdk::RGBA::parse(background).expect("couleur constante"));
+        view.load_html(&page.html, None);
+        if let Some(parent) = view.parent().and_downcast::<gtk::Box>() {
+            parent.remove(view);
+        }
+        self.middle.append(view);
+    }
+
+    pub fn clear_reply(&self) {
+        self.reply.set_text("");
+    }
+
+    pub fn grab(&self) {
+        self.content.child_focus(gtk::DirectionType::TabForward);
+    }
+}
+
+/// Actions communes au menu ⋮ et au clic droit.
+pub fn message_menu(role: Option<FolderRole>) -> gio::Menu {
+    let menu = gio::Menu::new();
+    let section = |items: &[(&str, &str)]| {
+        let s = gio::Menu::new();
+        for (text, action) in items {
+            s.append(Some(text), Some(action));
+        }
+        menu.append_section(None, &s);
+    };
+    section(&[("Répondre", "win.reply"), ("Répondre à tous", "win.reply-all"), ("Transférer", "win.forward")]);
+    if matches!(role, Some(FolderRole::Spam)) {
+        section(&[("Pas un pourriel", "win.not-spam"), ("Supprimer définitivement…", "win.delete-forever")]);
+    } else if matches!(role, Some(FolderRole::Trash)) {
+        section(&[("Remettre en réception", "win.not-spam"), ("Supprimer définitivement…", "win.delete-forever")]);
+    } else {
+        section(&[("Archiver", "win.archive"), ("Corbeille", "win.trash"), ("Indésirable", "win.spam")]);
+    }
+    section(&[("Signaler / ne plus signaler", "win.flag"), ("Lu / non lu", "win.read"), ("Rappeler…", "win.snooze-pick")]);
+    section(&[("Déplacer vers…", "win.move"), ("Étiqueter…", "win.label"), ("Classer en…", "win.classify"), ("Ajouter ou retirer des VIP", "win.vip")]);
+    menu
+}
+
+fn left(child: &adw::Clamp) -> gtk::Box {
+    // Colonne de lecture limitée à 760 px, alignée à gauche comme sur la maquette.
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    child.set_hexpand(true);
+    child.set_halign(gtk::Align::Start);
+    b.append(child);
+    b
+}
+
+fn banner(text: &str, buttons: &[gtk::Button]) -> gtk::Box {
+    let b = gtk::Box::builder().css_classes(["ep-warn"]).spacing(4).build();
+    b.set_margin_bottom(12);
+    b.set_margin_top(12);
+    let l = label(text, &[]);
+    l.set_wrap(true);
+    l.set_hexpand(true);
+    b.append(&l);
+    for x in buttons {
+        b.append(x);
+    }
+    b
+}
+
+fn web_view(sender: &Sender<Msg>) -> (webkit6::WebView, webkit6::NetworkSession) {
+    let session = webkit6::NetworkSession::new_ephemeral();
+    let settings = webkit6::Settings::builder()
+        .enable_javascript(false)
+        .enable_javascript_markup(false)
+        .enable_html5_database(false)
+        .enable_html5_local_storage(false)
+        .enable_page_cache(false)
+        .enable_webgl(false)
+        .enable_media(false)
+        .enable_dns_prefetching(false)
+        .allow_file_access_from_file_urls(false)
+        .allow_universal_access_from_file_urls(false)
+        .build();
+    let view = webkit6::WebView::builder().network_session(&session).settings(&settings).vexpand(true).height_request(340).build();
+    let s = sender.clone();
+    view.connect_decide_policy(move |_, decision, kind| {
+        use webkit6::{NavigationType, PolicyDecisionType};
+        if kind == PolicyDecisionType::Response {
+            return false;
+        }
+        let Some(action) = decision.downcast_ref::<webkit6::NavigationPolicyDecision>().and_then(|d| d.navigation_action()) else {
+            decision.ignore();
+            return true;
+        };
+        // Seul notre propre chargement reste dans la vue ; un clic part au navigateur.
+        if kind == PolicyDecisionType::NavigationAction && action.clone().navigation_type() == NavigationType::Other {
+            return false;
+        }
+        let mut action = action;
+        if let Some(uri) = action.request().and_then(|r| r.uri())
+            && action.is_user_gesture() {
+                s.emit(Msg::OpenLink(uri.into()));
+            }
+        decision.ignore();
+        true
+    });
+    // La vraie adresse d'un lien, visible avant de cliquer.
+    let s = sender.clone();
+    view.connect_mouse_target_changed(move |_, hit, _| s.emit(Msg::HoverLink(hit.link_uri().map(Into::into))));
+    view.connect_context_menu(|_, menu, _| {
+        use webkit6::ContextMenuAction as A;
+        for item in menu.items() {
+            if !matches!(item.stock_action(), A::Copy | A::SelectAll | A::CopyLinkToClipboard) {
+                menu.remove(&item);
+            }
+        }
+        menu.n_items() == 0
+    });
+    (view, session)
+}
+
+/// Échappe le texte et rend les adresses web cliquables.
+pub fn linkify(body: &str) -> String {
+    let mut out = String::new();
+    let mut rest = body;
+    while let Some(i) = ["https://", "http://"].iter().filter_map(|p| rest.find(p)).min() {
+        out += &glib::markup_escape_text(&rest[..i]);
+        let tail = &rest[i..];
+        let end = tail.find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '«' | '»')).unwrap_or(tail.len());
+        // La ponctuation finale appartient à la phrase, pas au lien.
+        let url = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '\'']);
+        let safe = glib::markup_escape_text(url);
+        out += &format!("<a href=\"{safe}\">{safe}</a>");
+        rest = &tail[url.len()..];
+    }
+    out + &glib::markup_escape_text(rest)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::linkify;
+
+    #[test]
+    fn links_are_escaped_and_trimmed() {
+        assert_eq!(linkify("a < b, voir https://x.test/?a=1&b=2."), "a &lt; b, voir <a href=\"https://x.test/?a=1&amp;b=2\">https://x.test/?a=1&amp;b=2</a>.");
+        assert!(linkify("<b>gras</b>").starts_with("&lt;b&gt;"));
+    }
+}

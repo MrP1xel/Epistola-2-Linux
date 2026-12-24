@@ -307,11 +307,10 @@ impl Connection {
     /// Retrouve un message : par son UID s'il est encore là, sinon par son Message-ID.
     pub async fn locate(&mut self, path: &str, uid: Option<u32>, header_id: Option<&str>) -> Result<Option<u32>> {
         self.select(path).await?;
-        if let Some(uid) = uid {
-            if self.search(&format!("UID {uid}")).await?.contains(&uid) {
+        if let Some(uid) = uid
+            && self.search(&format!("UID {uid}")).await?.contains(&uid) {
                 return Ok(Some(uid));
             }
-        }
         match header_id {
             Some(id) => Ok(self.search(&format!("HEADER Message-ID {}", quote(&format!("<{id}>")))).await?.pop()),
             None => Ok(None),

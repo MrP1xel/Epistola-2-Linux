@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Epistola
+GenericName=Client de messagerie
+Comment=Lire, trier et écrire son courrier
+Exec=epistola
+Icon=io.github.mrp1xel.Epistola2
+Terminal=false
+Categories=Office;Network;Email;GTK;
+Keywords=mail;courrier;email;imap;
+StartupNotify=true
