@@ -526,7 +526,7 @@ impl App {
                 });
             }
             Msg::SaveAll(id) => {
-                let parts: Vec<usize> = self.store.borrow().message(id)?.attachments.iter().filter(|a| !a.is_inline && a.mime_type != "text/calendar").map(|a| a.part).collect();
+                let parts: Vec<usize> = self.message(id)?.attachments.iter().filter(|a| !a.is_inline && a.mime_type != "text/calendar").map(|a| a.part).collect();
                 let all = parts.into_iter().map(|p| self.attachment(id, p)).collect::<Result<Vec<_>, _>>()?;
                 let s = self.sender.clone();
                 files::save_all(root, all, move |text| s.emit(Msg::Toast(text)));
@@ -823,7 +823,17 @@ impl App {
     }
 
     fn detail(&self) -> Result<Option<MessageDetail>, epistola_sync::Error> {
-        Ok(self.open.map(|id| self.store.borrow().message(id)).transpose()?)
+        Ok(self.open.map(|id| self.message(id)).transpose()?)
+    }
+
+    /// Le message, avec ses pièces jointes relues dans l'original :
+    /// celles de la base peuvent dater d'une version qui les classait autrement.
+    fn message(&self, id: MessageId) -> Result<MessageDetail, epistola_store::Error> {
+        let mut m = self.store.borrow().message(id)?;
+        if let Some(p) = m.eml_path.as_ref().and_then(|p| std::fs::read(p).ok()).and_then(|raw| mime::parse(&raw)) {
+            m.attachments = p.attachments;
+        }
+        Ok(m)
     }
 
     /// Nouvelle vue : on repart du haut, sans message ouvert.
@@ -981,7 +991,7 @@ impl App {
 
     fn attachment(&self, id: MessageId, part: usize) -> Result<(String, Vec<u8>), epistola_sync::Error> {
         let missing = || epistola_sync::Error::Refused("Cette pièce jointe n'est pas disponible".into());
-        let m = self.store.borrow().message(id)?;
+        let m = self.message(id)?;
         let a = m.attachments.iter().find(|a| a.part == part).ok_or_else(missing)?;
         let raw = std::fs::read(m.eml_path.as_ref().ok_or_else(missing)?)?;
         Ok((mime::safe_filename(&a.filename), mime::attachment_bytes(&raw, part).ok_or_else(missing)?))

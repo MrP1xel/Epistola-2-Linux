@@ -170,6 +170,22 @@ fn mime_type(p: &mail_parser::MessagePart) -> String {
     }
 }
 
+/// Type d'une image, retrouvé dans son contenu quand l'expéditeur annonce autre chose.
+fn image_type(p: &mail_parser::MessagePart) -> Option<String> {
+    let mime = mime_type(p);
+    if mime.starts_with("image/") {
+        return Some(mime);
+    }
+    let real = match p.contents() {
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [0xff, 0xd8, 0xff, ..] => "image/jpeg",
+        [b'G', b'I', b'F', b'8', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        _ => return None,
+    };
+    Some(real.to_owned())
+}
+
 fn part_bytes<'a>(m: &'a Message, index: usize) -> Option<&'a [u8]> {
     let part = m.parts.get(index)?;
     Some(match &part.body {
@@ -186,6 +202,7 @@ pub fn parse(raw: &[u8]) -> Option<Parsed> {
         out.text = Some(plain_text(&m));
     }
 
+    let shown = html.as_deref().map(crate::html::used_cids).unwrap_or_default();
     for (index, part) in m.parts.iter().enumerate() {
         let mime = mime_type(part);
         if out.invitation.is_none() && matches!(mime.as_str(), "text/calendar" | "application/ics") {
@@ -195,9 +212,8 @@ pub fn parse(raw: &[u8]) -> Option<Parsed> {
             continue;
         }
         let content_id = part.content_id().map(|c| c.trim_matches(['<', '>']).to_owned());
-        let is_inline = content_id
-            .as_ref()
-            .is_some_and(|c| html.as_ref().is_some_and(|h| h.contains(&format!("cid:{c}"))));
+        // Une image n'est « dans le texte » que si le HTML l'affiche vraiment.
+        let is_inline = content_id.as_ref().is_some_and(|c| shown.contains(c)) && image_type(part).is_some();
         let filename = part.attachment_name().map(safe_filename).unwrap_or_else(|| match mime.as_str() {
             "text/calendar" => "invitation.ics".into(),
             "message/rfc822" => "message.eml".into(),
@@ -251,11 +267,9 @@ pub fn inline_images(raw: &[u8]) -> HashMap<String, String> {
     m.parts
         .iter()
         .filter_map(|p| {
-            let mime = mime_type(p);
             let cid = p.content_id()?.trim_matches(['<', '>']).to_owned();
-            mime.starts_with("image/").then(|| {
-                (cid, format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(p.contents())))
-            })
+            let mime = image_type(p)?;
+            Some((cid, format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(p.contents()))))
         })
         .collect()
 }
@@ -312,6 +326,33 @@ Date: Thu, 24 Dec 2026 09:05:00 +0100\r\nContent-Type: multipart/mixed; boundary
         let pdf = p.attachments.iter().find(|a| a.mime_type == "application/pdf").unwrap();
         assert_eq!(attachment_bytes(NESTED.as_bytes(), pdf.part).unwrap(), b"PDF");
         assert_eq!(inline_images(NESTED.as_bytes())["l@x"], "data:image/png;base64,QUJD");
+    }
+
+    /// Structures vues dans de vrais messages : l'image jointe ne doit jamais se perdre.
+    #[test]
+    fn joined_images_are_never_lost() {
+        let image = |headers: &str| format!("Content-Type: image/jpeg; name=\"photo.jpg\"\r\n{headers}Content-Transfer-Encoding: base64\r\n\r\nQUJD\r\n");
+        let mixed = |parts: &[&str]| format!("From: a@b.test\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=A\r\n\r\n--A\r\n{}--A--\r\n", parts.join("--A\r\n"));
+        let text = "Content-Type: text/plain\r\n\r\nBonjour\r\n";
+        let html = "Content-Type: text/html\r\n\r\n<p>Bonjour</p>\r\n";
+        let inline = image("Content-Disposition: inline; filename=\"photo.jpg\"\r\n");
+        let unread_id = image("Content-Disposition: inline; filename=\"photo.jpg\"\r\nContent-ID: <1@x>\r\n");
+        let bare = image("");
+        let attached = image("Content-Disposition: attachment; filename=\"photo.jpg\"\r\n");
+        for (name, raw) in [
+            ("jointe", mixed(&[text, &attached])),
+            ("entre deux textes", mixed(&[text, &inline, text])),
+            ("après du HTML", mixed(&[html, &inline])),
+            ("identifiant jamais utilisé", mixed(&[html, &unread_id])),
+            ("sans disposition", mixed(&[text, &bare])),
+            ("seule", format!("From: a@b.test\r\nMIME-Version: 1.0\r\n{inline}")),
+        ] {
+            let p = parse(raw.as_bytes()).unwrap();
+            let files: Vec<_> = p.attachments.iter().filter(|a| !a.is_inline).collect();
+            assert_eq!(files.len(), 1, "{name} : {:?}", p.attachments);
+            assert_eq!(files[0].filename, "photo.jpg", "{name}");
+            assert_eq!(attachment_bytes(raw.as_bytes(), files[0].part).unwrap(), b"ABC", "{name}");
+        }
     }
 
     #[test]

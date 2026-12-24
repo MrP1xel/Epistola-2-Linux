@@ -5,7 +5,9 @@
 
 use ammonia::Builder;
 use std::borrow::Cow;
-use std::collections::HashMap;
+use regex::Regex;
+use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RenderOptions {
@@ -18,6 +20,19 @@ pub struct Rendered {
     pub html: String,
     /// Des images distantes existent et n'ont pas été chargées.
     pub blocked_images: bool,
+}
+
+static CID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)\bcid:([^"'\s<>)]+)"#).expect("motif constant"));
+
+/// Identifiant tel que l'écrit l'en-tête : sans entité HTML ni encodage d'adresse.
+fn cid(reference: &str) -> String {
+    let text = reference.replace("&amp;", "&").replace("&quot;", "");
+    percent_encoding::percent_decode_str(&text).decode_utf8_lossy().into_owned()
+}
+
+/// Images que ce HTML va chercher dans le message.
+pub fn used_cids(html: &str) -> HashSet<String> {
+    CID.captures_iter(html).map(|c| cid(&c[1])).collect()
 }
 
 /// `inline` associe un Content-ID (sans chevrons) à une URI `data:`.
@@ -43,8 +58,8 @@ pub fn render(raw: &str, inline: &HashMap<String, String>, opts: RenderOptions) 
         });
     let mut body = builder.clean(raw).to_string();
 
-    for (cid, uri) in inline {
-        body = body.replace(&format!("\"cid:{}\"", escape(cid)), &format!("\"{uri}\""));
+    if !inline.is_empty() {
+        body = CID.replace_all(&body, |c: &regex::Captures| inline.get(&cid(&c[1])).cloned().unwrap_or_else(|| c[0].to_owned())).into_owned();
     }
 
     let lower = body.to_ascii_lowercase();
@@ -124,5 +139,7 @@ mod tests {
     fn inline_images_are_substituted() {
         let map = HashMap::from([("logo@x".to_owned(), "data:image/png;base64,AA".to_owned())]);
         assert!(render("<img src=\"cid:logo@x\">", &map, BLOCKED).html.contains("src=\"data:image/png;base64,AA\""));
+        assert!(render("<img src='CID:logo%40x'>", &map, BLOCKED).html.contains("src=\"data:image/png;base64,AA\""));
+        assert!(render("<img src=\"cid:logo@xy\">", &map, BLOCKED).html.contains("cid:logo@xy"));
     }
 }

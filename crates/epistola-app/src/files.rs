@@ -19,7 +19,7 @@ const MAX_TEXT: usize = 200_000;
 pub fn kind(a: &Attachment) -> Option<Kind> {
     let ext = a.filename.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     match (a.mime_type.as_str(), ext.as_str()) {
-        ("image/png" | "image/jpeg" | "image/jpg" | "image/gif" | "image/webp", _) | (_, "png" | "jpg" | "jpeg" | "gif" | "webp") => (a.size <= MAX_IMAGE).then_some(Kind::Image),
+        ("image/png" | "image/jpeg" | "image/jpg" | "image/pjpeg" | "image/gif" | "image/webp" | "image/bmp" | "image/tiff", _) | (_, "png" | "jpg" | "jpeg" | "jfif" | "gif" | "webp" | "bmp" | "tif" | "tiff") => (a.size <= MAX_IMAGE).then_some(Kind::Image),
         ("application/pdf", _) | (_, "pdf") => Some(Kind::Pdf),
         ("text/html", _) | (_, "html" | "htm" | "svg") => None,
         (t, _) if t.starts_with("text/") => Some(Kind::Text),
@@ -28,8 +28,27 @@ pub fn kind(a: &Attachment) -> Option<Kind> {
     }
 }
 
+/// Image prête à afficher, redressée comme le téléphone l'a prise et réduite à `side` pixels.
+fn texture(data: &[u8], side: u32) -> Option<gdk::Texture> {
+    use image::{DynamicImage, ImageDecoder, ImageReader};
+    let read = || {
+        let mut decoder = ImageReader::new(std::io::Cursor::new(data)).with_guessed_format().ok()?.into_decoder().ok()?;
+        let turn = decoder.orientation().ok()?;
+        let mut image = DynamicImage::from_decoder(decoder).ok()?;
+        if image.width().max(image.height()) > side {
+            image = image.thumbnail(side, side);
+        }
+        image.apply_orientation(turn);
+        let pixels = image.into_rgba8();
+        let (w, h) = pixels.dimensions();
+        let bytes = glib::Bytes::from_owned(pixels.into_raw());
+        Some(gdk::MemoryTexture::new(w as i32, h as i32, gdk::MemoryFormat::R8g8b8a8, &bytes, w as usize * 4).upcast())
+    };
+    read().or_else(|| gdk::Texture::from_bytes(&glib::Bytes::from(data)).ok())
+}
+
 fn picture(data: &[u8], height: i32) -> Option<gtk::Picture> {
-    let texture = gdk::Texture::from_bytes(&glib::Bytes::from(data)).ok()?;
+    let texture = texture(data, height as u32 * 3)?;
     let height = height.min(texture.height());
     Some(gtk::Picture::builder().paintable(&texture).content_fit(gtk::ContentFit::ScaleDown).can_shrink(true).height_request(height).halign(gtk::Align::Start).build())
 }

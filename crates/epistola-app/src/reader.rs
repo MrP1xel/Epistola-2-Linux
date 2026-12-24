@@ -485,7 +485,8 @@ fn banner(text: &str, buttons: &[gtk::Button]) -> gtk::Box {
 fn web_view(sender: &Sender<Msg>) -> (webkit6::WebView, webkit6::NetworkSession) {
     let session = webkit6::NetworkSession::new_ephemeral();
     let settings = webkit6::Settings::builder()
-        .enable_javascript(false)
+        // Aucun script du message ne tourne : seul le nôtre mesure la hauteur de la page.
+        .enable_javascript(true)
         .enable_javascript_markup(false)
         .enable_html5_database(false)
         .enable_html5_local_storage(false)
@@ -531,7 +532,35 @@ fn web_view(sender: &Sender<Msg>) -> (webkit6::WebView, webkit6::NetworkSession)
         }
         menu.n_items() == 0
     });
+    view.connect_load_changed(|v, e| {
+        if e == webkit6::LoadEvent::Finished {
+            fit(v);
+        }
+    });
+    // La hauteur dépend de la largeur : on mesure de nouveau quand elle change.
+    let width = std::cell::Cell::new(0);
+    view.add_tick_callback(move |v, _| {
+        if v.width() != width.replace(v.width()) && !v.is_loading() {
+            fit(v);
+        }
+        glib::ControlFlow::Continue
+    });
     (view, session)
+}
+
+const MIN_HEIGHT: i32 = 120;
+/// Au-delà, le message défile dans sa propre zone.
+const MAX_HEIGHT: i32 = 12_000;
+
+/// Donne à la vue la hauteur du message, pour que la suite vienne juste après.
+fn fit(view: &webkit6::WebView) {
+    let v = view.clone();
+    glib::spawn_future_local(async move {
+        let script = "Math.ceil(document.documentElement.getBoundingClientRect().height)";
+        if let Ok(h) = v.evaluate_javascript_future(script, Some("epistola"), None).await {
+            v.set_height_request((h.to_double() as i32 + 12).clamp(MIN_HEIGHT, MAX_HEIGHT));
+        }
+    });
 }
 
 /// Échappe le texte et rend les adresses web cliquables.
