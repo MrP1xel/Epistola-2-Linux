@@ -12,6 +12,8 @@ use std::time::Duration;
 /// Emplacements habituels du démon selon les distributions.
 const SOCKETS: [&str; 5] = ["/run/clamav/clamd.ctl", "/run/clamd.scan/clamd.sock", "/run/clamav/clamd.sock", "/run/clamav/clamd.socket", "/tmp/clamd.socket"];
 const PROGRAMS: [&str; 4] = ["/usr/sbin/clamd", "/usr/bin/clamd", "/usr/local/sbin/clamd", "/sbin/clamd"];
+const DEFINITIONS: &str = "/var/lib/clamav";
+const SERVICE: &str = "clamav-daemon.service";
 /// Au réveil, le démon met jusqu'à une minute à charger ses définitions.
 const PATIENCE: Duration = Duration::from_secs(120);
 const DEFAULT_MAX_MB: usize = 25;
@@ -38,8 +40,12 @@ pub enum Antivirus {
     Unknown,
     Off,
     Missing,
-    /// Installé, mais il ne répond pas.
+    /// Installé, mais ses définitions ne sont pas encore téléchargées.
+    NoDefinitions,
+    /// Installé, avec ses définitions, mais son service ne tourne pas.
     Stopped,
+    /// Le service a répondu à l'appel et charge ses définitions.
+    Starting,
     Ready(Definitions),
 }
 
@@ -103,12 +109,29 @@ fn parse_verdict(answer: &str) -> std::result::Result<Verdict, String> {
     }
 }
 
+/// Le service de Debian et d'Ubuntu ne démarre pas sans ces deux bases.
+fn has_definitions(dir: &Path) -> bool {
+    // Un dossier illisible ne prouve pas qu'elles manquent.
+    !dir.is_dir() || ["main", "daily"].iter().all(|n| ["cvd", "cld", "inc"].iter().any(|e| dir.join(format!("{n}.{e}")).exists()))
+}
+
+/// Vrai si Epistola sait démarrer le service lui-même.
+pub fn can_start_antivirus() -> bool {
+    ["/usr/lib/systemd/system", "/lib/systemd/system", "/etc/systemd/system"].iter().any(|d| Path::new(d).join(SERVICE).exists())
+}
+
+/// Démarre le service de ClamAV. Le bureau demande lui-même le mot de passe d'administration.
+pub fn start_antivirus() -> std::result::Result<(), String> {
+    let out = std::process::Command::new("systemctl").args(["start", SERVICE]).stdin(std::process::Stdio::null()).output().map_err(|e| e.to_string())?;
+    if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_owned()) }
+}
+
 fn find() -> std::result::Result<Clamd, Antivirus> {
     let custom = std::env::var_os("EPISTOLA_CLAMD").map(PathBuf::from);
     let socket = custom.into_iter().chain(SOCKETS.iter().map(PathBuf::from)).find(|p| p.exists());
     match socket {
         Some(socket) => Ok(Clamd { socket }),
-        None if PROGRAMS.iter().any(|p| Path::new(p).exists()) => Err(Antivirus::Stopped),
+        None if PROGRAMS.iter().any(|p| Path::new(p).exists()) => Err(if has_definitions(Path::new(DEFINITIONS)) { Antivirus::Stopped } else { Antivirus::NoDefinitions }),
         None => Err(Antivirus::Missing),
     }
 }
@@ -119,11 +142,12 @@ struct Session {
     max: usize,
 }
 
-fn session(store: &Store) -> std::result::Result<Session, Antivirus> {
+fn session(store: &Store, starting: impl FnOnce()) -> std::result::Result<Session, Antivirus> {
     if store.setting("antivirus").ok().flatten().as_deref() == Some("off") {
         return Err(Antivirus::Off);
     }
     let clamd = find()?;
+    starting();
     let definitions = clamd.definitions().map_err(|e| {
         tracing::warn!("ClamAV ne répond pas : {e}");
         Antivirus::Stopped
@@ -134,7 +158,7 @@ fn session(store: &Store) -> std::result::Result<Session, Antivirus> {
 
 /// État du démon. Peut attendre qu'il ait fini de démarrer.
 pub fn antivirus(store: &Store) -> Antivirus {
-    session(store).map_or_else(|a| a, |s| Antivirus::Ready(s.definitions))
+    session(store, || ()).map_or_else(|a| a, |s| Antivirus::Ready(s.definitions))
 }
 
 impl Session {
@@ -179,12 +203,12 @@ fn examine(store: &Store, session: Option<&Session>, id: MessageId) -> Result<Op
 
 /// Analyse un message tout de suite, avant l'ouverture d'un de ses fichiers.
 pub fn scan_message(store: &Store, id: MessageId) -> Result<()> {
-    examine(store, session(store).ok().as_ref(), id).map(|_| ())
+    examine(store, session(store, || ()).ok().as_ref(), id).map(|_| ())
 }
 
 /// Fichiers infectés parmi ceux qu'on s'apprête à envoyer, avec le nom du virus.
 pub fn scan_files(store: &Store, files: &[PathBuf]) -> Result<Vec<(String, String)>> {
-    let Ok(session) = session(store) else { return Ok(Vec::new()) };
+    let Ok(session) = session(store, || ()) else { return Ok(Vec::new()) };
     let mut out = Vec::new();
     for path in files {
         let data = std::fs::read(path)?;
@@ -223,15 +247,18 @@ impl Drop for Scanner {
 }
 
 fn work(store: &Store, emit: &impl Fn(SyncEvent), rx: &Receiver<()>) {
+    let mut ready = false;
     loop {
-        if let Err(e) = pass(store, emit, rx) {
+        let done = pass(store, emit, rx, &mut ready);
+        if let Err(e) = done {
             tracing::warn!("analyse interrompue : {e}");
             if matches!(e, Error::Io(_)) {
+                ready = false;
                 emit(SyncEvent::Antivirus(Antivirus::Stopped));
             }
         }
-        // Les définitions peuvent avoir changé entre-temps.
-        match rx.recv_timeout(Duration::from_secs(15 * 60)) {
+        // Actif, ses définitions changent peu ; sinon il peut démarrer d'un instant à l'autre.
+        match rx.recv_timeout(Duration::from_secs(if ready { 15 * 60 } else { 20 })) {
             Ok(()) => while rx.try_recv().is_ok() {},
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
@@ -239,8 +266,14 @@ fn work(store: &Store, emit: &impl Fn(SyncEvent), rx: &Receiver<()>) {
     }
 }
 
-fn pass(store: &Store, emit: &impl Fn(SyncEvent), rx: &Receiver<()>) -> Result<()> {
-    let session = session(store);
+fn pass(store: &Store, emit: &impl Fn(SyncEvent), rx: &Receiver<()>, ready: &mut bool) -> Result<()> {
+    let was_ready = *ready;
+    let session = session(store, || {
+        if !was_ready {
+            emit(SyncEvent::Antivirus(Antivirus::Starting));
+        }
+    });
+    *ready = session.is_ok();
     emit(SyncEvent::Antivirus(session.as_ref().map_or_else(|a| *a, |s| Antivirus::Ready(s.definitions))));
     let session = session.ok();
     let signatures = session.as_ref().map_or(0, |s| s.definitions.version);
@@ -274,6 +307,17 @@ fn pass(store: &Store, emit: &impl Fn(SyncEvent), rx: &Receiver<()>) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_databases_are_needed() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("bytecode.cvd"), "").unwrap();
+        std::fs::write(dir.path().join("main.cvd"), "").unwrap();
+        assert!(!has_definitions(dir.path()));
+        std::fs::write(dir.path().join("daily.cld"), "").unwrap();
+        assert!(has_definitions(dir.path()));
+        assert!(has_definitions(&dir.path().join("absent")));
+    }
 
     #[test]
     fn answers_are_understood() {

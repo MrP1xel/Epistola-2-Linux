@@ -84,7 +84,7 @@ fn files_are_scanned_once_and_threats_reported() {
     while let Ok(e) = rx.recv_timeout(Duration::from_millis(300)) {
         events.push(e);
     }
-    assert!(matches!(events[0], SyncEvent::Antivirus(Antivirus::Ready(_))), "{events:?}");
+    assert!(matches!(events[..2], [SyncEvent::Antivirus(Antivirus::Starting), SyncEvent::Antivirus(Antivirus::Ready(_))]), "{events:?}");
     assert!(events.iter().any(|e| matches!(e, SyncEvent::Threat(id, name) if *id == bad && name.starts_with("Test.Eicar"))), "{events:?}");
 
     let verdict = |id| store.safety(id).unwrap()[0].clone();
@@ -108,7 +108,7 @@ fn files_are_scanned_once_and_threats_reported() {
     // Démon arrêté : aucun verdict inventé, et les signes de danger restent lus.
     drop(scanner);
     drop(daemon);
-    assert_eq!(antivirus(&store), Antivirus::Stopped);
+    assert!(matches!(antivirus(&store), Antivirus::Stopped | Antivirus::NoDefinitions));
     scan_message(&store, clean).unwrap();
     store.set_setting("antivirus", "off").unwrap();
     assert_eq!(antivirus(&store), Antivirus::Off);

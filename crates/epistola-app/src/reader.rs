@@ -433,14 +433,14 @@ impl Reader {
                 ("safe", "epistola-safe-symbolic", "Analysé, aucun virus connu".to_owned(), tip)
             }
             (Some(Verdict::Skipped(why)), _) => ("unknown", "epistola-unscanned-symbolic", format!("Non analysé : {why}"), String::new()),
-            (None, Antivirus::Ready(_) | Antivirus::Unknown) => ("unknown", "epistola-unscanned-symbolic", "Analyse en cours…".to_owned(), String::new()),
+            (None, Antivirus::Ready(_) | Antivirus::Starting | Antivirus::Unknown) => ("unknown", "epistola-unscanned-symbolic", "Analyse en cours…".to_owned(), String::new()),
             (None, _) => ("unknown", "epistola-unscanned-symbolic", "Non analysé".to_owned(), "Voir les réglages de l'antivirus".to_owned()),
         };
         let line = gtk::Box::builder().spacing(5).build();
         line.append(&gtk::Image::builder().icon_name(icon).pixel_size(13).build());
         line.append(&ellipsis(&text, &[]));
         // Sans antivirus, la pastille mène au réglage qui explique comment l'installer.
-        let pill: gtk::Widget = if scan.is_none() && matches!(self.antivirus, Antivirus::Off | Antivirus::Missing | Antivirus::Stopped) {
+        let pill: gtk::Widget = if scan.is_none() && !matches!(self.antivirus, Antivirus::Ready(_) | Antivirus::Starting | Antivirus::Unknown) {
             let b = gtk::Button::builder().child(&line).build();
             on_click(&b, &self.sender, || Msg::Security);
             b.upcast()

@@ -134,6 +134,7 @@ pub enum Msg {
     Preferences,
     /// Réglages de l'antivirus.
     Security,
+    StartAntivirus,
     /// Relit les réglages de l'antivirus et reprend l'analyse.
     Rescan,
     /// L'utilisateur accepte le risque pour ce fichier, une fois ; puis reprend le geste.
@@ -171,6 +172,8 @@ pub struct App {
     engine: Option<Engine>,
     scanner: Option<Scanner>,
     antivirus: Antivirus,
+    /// Ligne des réglages à tenir à jour, si la fenêtre est ouverte.
+    antivirus_row: Option<dialogs::AntivirusRow>,
     /// Fichiers que l'utilisateur accepte d'ouvrir malgré l'avertissement, une seule fois.
     cleared: HashSet<(MessageId, usize)>,
     /// Messages dont les fichiers sont analysés avant l'envoi.
@@ -275,6 +278,7 @@ impl Component for App {
             engine,
             scanner,
             antivirus: if init.demo { Antivirus::Ready(Definitions { version: 1, date: Some(now()) }) } else { Antivirus::Unknown },
+            antivirus_row: None,
             cleared: HashSet::new(),
             checking: Rc::default(),
             account: account.filter(|a| accounts.iter().any(|x| x.id == *a)),
@@ -858,8 +862,18 @@ impl App {
                     dialogs::snooze(root, &self.sender);
                 }
             }
-            Msg::Preferences => dialogs::preferences(root, &self.store, None, self.antivirus, &self.sender),
-            Msg::Security => dialogs::preferences(root, &self.store, Some("security"), self.antivirus, &self.sender),
+            Msg::Preferences => self.preferences(root, None),
+            Msg::Security => self.preferences(root, Some("security")),
+            Msg::StartAntivirus => {
+                self.antivirus_changed(w, Antivirus::Starting)?;
+                let s = self.sender.clone();
+                glib::spawn_future_local(async move {
+                    if let Ok(Err(e)) = gio::spawn_blocking(epistola_sync::start_antivirus).await {
+                        s.emit(Msg::Toast(format!("ClamAV n'a pas démarré : {e}")));
+                    }
+                    s.emit(Msg::Rescan);
+                });
+            }
             Msg::Rescan => {
                 if let Some(s) = &self.scanner {
                     s.wake();
@@ -875,7 +889,7 @@ impl App {
             }
             Msg::Signatures => {
                 root.present();
-                dialogs::preferences(root, &self.store, Some("signatures"), self.antivirus, &self.sender);
+                self.preferences(root, Some("signatures"));
             }
             Msg::AccountSettings(id) => {
                 let account = id.map(|id| self.store.borrow().account(id)).transpose()?;
@@ -1100,6 +1114,23 @@ impl App {
                 None => self.sender.emit(Msg::Sync(SyncEvent::BodyFailed(m.row.id, "Synchronisation indisponible".into()))),
             }
         }
+    }
+
+    fn preferences(&mut self, root: &adw::ApplicationWindow, page: Option<&str>) {
+        self.antivirus_row = Some(dialogs::preferences(root, &self.store, page, self.antivirus, &self.sender));
+        self.sender.emit(Msg::Rescan);
+    }
+
+    fn antivirus_changed(&mut self, w: &mut Widgets, state: Antivirus) -> Outcome {
+        if self.antivirus != state {
+            self.antivirus = state;
+            w.reader.antivirus = state;
+            if let Some(update) = &self.antivirus_row {
+                update(state);
+            }
+            self.show_files(w)?;
+        }
+        Ok(())
     }
 
     fn show_files(&mut self, w: &mut Widgets) -> Outcome {
@@ -1428,12 +1459,7 @@ impl App {
                     self.show_open(w)?;
                 }
             }
-            SyncEvent::Antivirus(state) => {
-                if std::mem::replace(&mut self.antivirus, state) != state {
-                    w.reader.antivirus = state;
-                    self.show_files(w)?;
-                }
-            }
+            SyncEvent::Antivirus(state) => self.antivirus_changed(w, state)?,
             SyncEvent::Scanned(id) => {
                 if self.open == Some(id) {
                     self.show_files(w)?;

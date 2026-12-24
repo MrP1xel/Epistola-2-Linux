@@ -462,7 +462,7 @@ fn remove_row(title: &str, subtitle: &str, tooltip: &str, on_remove: impl Fn() +
     row
 }
 
-pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, page_name: Option<&str>, antivirus: Antivirus, sender: &Sender<Msg>) {
+pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, page_name: Option<&str>, antivirus: Antivirus, sender: &Sender<Msg>) -> AntivirusRow {
     let dialog = adw::PreferencesDialog::builder().title("Réglages").build();
     let page = adw::PreferencesPage::builder().title("Général").icon_name("emblem-system-symbolic").build();
 
@@ -592,23 +592,21 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, page_name: Op
     }
     sync.add(&failed);
     dialog.add(&sync);
-    dialog.add(&security_page(store, antivirus, sender));
+    let (security, update) = security_page(store, antivirus, sender);
+    dialog.add(&security);
     if let Some(name) = page_name {
         dialog.set_visible_page_name(name);
     }
     dialog.present(Some(parent));
+    update
 }
+
+pub type AntivirusRow = Box<dyn Fn(Antivirus)>;
 
 const INSTALL: &str = "sudo apt install clamav-daemon";
 
-fn security_page(store: &Shared, antivirus: Antivirus, sender: &Sender<Msg>) -> adw::PreferencesPage {
-    let page = adw::PreferencesPage::builder().title("Sécurité").name("security").icon_name("epistola-safe-symbolic").build();
-    let group = adw::PreferencesGroup::builder()
-        .title("Antivirus")
-        .description("ClamAV analyse les pièces jointes sur cet ordinateur, sans rien envoyer ailleurs. Il reconnaît surtout les virus déjà connus.")
-        .build();
-    let state = adw::ActionRow::new();
-    let (title, detail) = match antivirus {
+fn antivirus_state(antivirus: Antivirus) -> (&'static str, String) {
+    match antivirus {
         Antivirus::Ready(d) => {
             let date = d.date.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|t| t.format("%d/%m/%Y").to_string());
             let age = if d.is_old() { ". Elles sont trop anciennes : vérifie le service clamav-freshclam." } else { "" };
@@ -617,17 +615,39 @@ fn security_page(store: &Shared, antivirus: Antivirus, sender: &Sender<Msg>) -> 
         Antivirus::Unknown => ("Recherche de ClamAV…", String::new()),
         Antivirus::Off => ("Analyse désactivée", String::new()),
         Antivirus::Missing => ("ClamAV n'est pas installé", format!("Dans un terminal : {INSTALL}\nIl occupe environ 1,5 Go de mémoire en permanence.")),
-        Antivirus::Stopped => ("ClamAV ne répond pas", "Il télécharge peut-être ses définitions, ce qui prend quelques minutes après l'installation.".into()),
-    };
-    state.set_title(title);
-    state.set_subtitle(&glib::markup_escape_text(&detail));
-    state.set_subtitle_selectable(true);
-    if antivirus == Antivirus::Missing {
-        let copy = gtk::Button::builder().label("Copier la commande").valign(gtk::Align::Center).build();
-        copy.connect_clicked(|b| b.clipboard().set_text(INSTALL));
-        state.add_suffix(&copy);
+        Antivirus::NoDefinitions => ("ClamAV attend ses définitions", "Il les télécharge en quelques minutes après l'installation. Epistola vérifie tout seul.".into()),
+        Antivirus::Stopped => ("Le service de ClamAV est arrêté", "Ses définitions sont là, mais il ne tourne pas. Dans un terminal : sudo systemctl start clamav-daemon".into()),
+        Antivirus::Starting => ("ClamAV démarre…", "Il charge ses définitions, ce qui peut prendre une minute.".into()),
     }
+}
+
+/// La page, et de quoi la mettre à jour quand l'antivirus change d'état.
+fn security_page(store: &Shared, antivirus: Antivirus, sender: &Sender<Msg>) -> (adw::PreferencesPage, AntivirusRow) {
+    let page = adw::PreferencesPage::builder().title("Sécurité").name("security").icon_name("epistola-safe-symbolic").build();
+    let group = adw::PreferencesGroup::builder()
+        .title("Antivirus")
+        .description("ClamAV analyse les pièces jointes sur cet ordinateur, sans rien envoyer ailleurs. Il reconnaît surtout les virus déjà connus.")
+        .build();
+    let state = adw::ActionRow::builder().subtitle_selectable(true).build();
+    let copy = gtk::Button::builder().label("Copier la commande").valign(gtk::Align::Center).build();
+    copy.connect_clicked(|b| b.clipboard().set_text(INSTALL));
+    state.add_suffix(&copy);
+    let start = gtk::Button::builder().label("Démarrer").css_classes(["suggested-action"]).valign(gtk::Align::Center).build();
+    on_click(&start, sender, || Msg::StartAntivirus);
+    state.add_suffix(&start);
     group.add(&state);
+    // La ligne suit l'état du service tant que la fenêtre est ouverte.
+    let (row, copy, start) = (state.downgrade(), copy.downgrade(), start.downgrade());
+    let update = move |antivirus: Antivirus| {
+        if let (Some(row), Some(copy), Some(start)) = (row.upgrade(), copy.upgrade(), start.upgrade()) {
+            let (title, detail) = antivirus_state(antivirus);
+            row.set_title(title);
+            row.set_subtitle(&glib::markup_escape_text(&detail));
+            copy.set_visible(antivirus == Antivirus::Missing);
+            start.set_visible(antivirus == Antivirus::Stopped && epistola_sync::can_start_antivirus());
+        }
+    };
+    update(antivirus);
     let rescan = |row: adw::ComboRow| {
         let s = sender.clone();
         row.connect_selected_notify(move |_| s.emit(Msg::Rescan));
@@ -636,7 +656,7 @@ fn security_page(store: &Shared, antivirus: Antivirus, sender: &Sender<Msg>) -> 
     group.add(&rescan(combo(store, sender, "Analyser les pièces jointes", "antivirus", &[("on", "Oui"), ("off", "Non")], 0)));
     group.add(&rescan(combo(store, sender, "Taille maximale analysée", "scan_max", &[("10", "10 Mo"), ("25", "25 Mo"), ("50", "50 Mo"), ("100", "100 Mo")], 1)));
     page.add(&group);
-    page
+    (page, Box::new(update))
 }
 
 pub fn shortcuts(parent: &impl IsA<gtk::Widget>) {
