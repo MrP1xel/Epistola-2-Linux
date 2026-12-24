@@ -18,6 +18,49 @@ pub struct ListQuery {
     pub category: Option<Category>,
     pub search: String,
     pub limit: usize,
+    pub sort: Sort,
+    pub only: Only,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Sort {
+    #[default]
+    Newest,
+    Oldest,
+    Sender,
+    Subject,
+    Size,
+}
+
+impl Sort {
+    pub const ALL: [(Sort, &str, &str); 5] = [
+        (Sort::Newest, "newest", "Plus récents d'abord"), (Sort::Oldest, "oldest", "Plus anciens d'abord"), (Sort::Sender, "sender", "Expéditeur"),
+        (Sort::Subject, "subject", "Objet"), (Sort::Size, "size", "Plus volumineux d'abord"),
+    ];
+
+    fn sql(self) -> &'static str {
+        match self {
+            Sort::Newest => "m.date DESC, m.id DESC",
+            Sort::Oldest => "m.date, m.id",
+            Sort::Sender => "lower(COALESCE(NULLIF(m.from_name, ''), m.from_addr)), m.date DESC, m.id DESC",
+            Sort::Subject => "lower(m.subject), m.date DESC, m.id DESC",
+            Sort::Size => "m.size DESC, m.id DESC",
+        }
+    }
+}
+
+/// Filtres rapides de la liste ; plusieurs se cumulent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Only {
+    pub unread: bool,
+    pub attachment: bool,
+    pub flagged: bool,
+}
+
+impl Only {
+    pub fn any(self) -> bool {
+        self != Self::default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +81,7 @@ pub struct MessageRow {
     pub thread_count: i64,
     pub is_vip: bool,
     pub snoozed_until: Option<i64>,
+    pub authenticated: Option<bool>,
     /// Où en est le colis dont parle ce message.
     pub parcel: Option<parcel::Badge>,
 }
@@ -220,7 +264,7 @@ fn mentions_folder(e: &Expr) -> bool {
 }
 
 const ROW: &str = "m.id, m.account_id, m.from_name, m.from_addr, m.to_addrs, m.subject, m.snippet, m.date, m.is_read, m.is_flagged,
-  m.is_answered, m.has_attachment, m.category, m.category_reason, m.snoozed_until,
+  m.is_answered, m.has_attachment, m.category, m.category_reason, m.snoozed_until, m.authenticated,
   EXISTS (SELECT 1 FROM vip_senders v WHERE v.address = lower(m.from_addr)) AS is_vip,
   (SELECT COUNT(DISTINCT COALESCE(t.message_id, t.id)) FROM messages t WHERE t.thread_id = m.thread_id AND t.is_draft = 0) AS thread_count";
 
@@ -242,6 +286,7 @@ fn message_row(r: &Row) -> rusqlite::Result<MessageRow> {
         thread_count: r.get("thread_count")?,
         is_vip: r.get("is_vip")?,
         snoozed_until: r.get("snoozed_until")?,
+        authenticated: r.get("authenticated")?,
         parcel: None,
     })
 }
@@ -272,10 +317,16 @@ impl Store {
                 }
             }
         }
+        for (on, condition) in [(q.only.unread, "m.is_read = 0"), (q.only.attachment, "m.has_attachment = 1"), (q.only.flagged, "m.is_flagged = 1")] {
+            if on {
+                conditions.push(condition.into());
+            }
+        }
         let sql = format!(
             "SELECT {ROW}, MIN(CASE WHEN f.role = 'inbox' THEN 0 ELSE m.id END) FROM messages m JOIN folders f ON f.id = m.folder_id
-             WHERE {} GROUP BY {DEDUP} ORDER BY m.date DESC, m.id DESC LIMIT {}",
+             WHERE {} GROUP BY {DEDUP} ORDER BY {} LIMIT {}",
             conditions.join(" AND "),
+            q.sort.sql(),
             q.limit
         );
         let mut st = self.db.prepare_cached(&sql)?;

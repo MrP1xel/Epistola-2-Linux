@@ -475,6 +475,9 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, page_name: Op
     let players = combo(store, sender, "Vidéos YouTube et cartes", "players", &[("auto", "Affichées d'office"), ("ask", "Sur demande"), ("never", "Jamais")], 0);
     players.set_subtitle("Les afficher contacte YouTube ou Google");
     mail.add(&players);
+    let logos = combo(store, sender, "Logos des expéditeurs", "logos", &[("on", "Affichés"), ("off", "Initiales seulement")], 0);
+    logos.set_subtitle("Les afficher contacte le site de l'expéditeur");
+    mail.add(&logos);
     page.add(&mail);
     dialog.add(&page);
     dialog.add(&crate::account::signatures_page(&dialog, store));

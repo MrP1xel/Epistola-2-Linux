@@ -12,6 +12,7 @@ pub mod mime;
 pub mod model;
 pub mod parcel;
 pub mod query;
+pub mod rich;
 pub mod signature;
 pub mod text;
 

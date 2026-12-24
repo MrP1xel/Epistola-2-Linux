@@ -234,7 +234,7 @@ impl Client {
         self.engine.as_ref().unwrap()
     }
     fn list(&self, view: View) -> Vec<MessageRow> {
-        self.store.list(&ListQuery { account: None, view, category: None, search: String::new(), limit: 10_000 }).unwrap()
+        self.store.list(&ListQuery { account: None, view, category: None, search: String::new(), limit: 10_000, sort: Default::default(), only: Default::default() }).unwrap()
     }
     fn find(&self, view: View, subject: &str) -> Option<MessageRow> {
         self.list(view).into_iter().find(|r| r.subject == subject)

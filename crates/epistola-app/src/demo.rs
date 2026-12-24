@@ -75,6 +75,7 @@ pub fn fill(store: &mut Store, dir: &std::path::Path) -> epistola_store::Result<
         Mail { account: 2, ago: 1580, from: ("Colissimo", "noreply@colissimo.fr"), subject: "Votre colis 6A00000000001 a été livré", body: "Votre colis a été remis au destinataire.", list: true, ..BASE },
         Mail { ago: 1600, from: ("Bons Plans", "news@bonsplans.test"), subject: "Les offres du jour", body: "Sélection du jour : stockage, audio et maison connectée, dès 9 h…", list: true, ..BASE },
         Mail { account: 1, ago: 1700, from: ("Paul Durand", "paul@exemple.test"), subject: "Photos du week-end", body: "Salut,\n\nJe t'ai mis les photos dans le dossier partagé, et la vidéo est là : https://youtu.be/aqz-KE-bpKQ\n\nOn était ici : https://www.google.com/maps/place/Annecy\n\nIl y en a une très bien de toute la famille devant le lac.\n\nPaul", unread: true, ..BASE },
+        Mail { account: 1, ago: 1900, from: ("Paul Durand", "paul@exemple.test"), subject: "Le trajet", body: "https://maps.app.goo.gl/AbCdEf123 https://www.youtube.com/watch?v=aqz-KE-bpKQ [image: carte.png]", ..BASE },
         Mail { ago: 4400, from: ("Supermarché", "tickets@magasin.test"), subject: "Votre ticket de caisse", body: "Merci de votre visite. Voici votre ticket de caisse du jour.", label: Some(LABEL_KEEP), ..BASE },
         Mail { account: 2, ago: 5900, from: ("Lina Moreau", "lina@exemple.test"), subject: "Devis pour le site", body: "Bonjour,\n\nPeux-tu me dire si le devis te convient ? J'aimerais commencer début janvier.\n\nMerci,\nLina", ..BASE },
     ];
@@ -122,7 +123,7 @@ pub fn fill(store: &mut Store, dir: &std::path::Path) -> epistola_store::Result<
         if m.subject.starts_with("Facture") {
             attachments.push(Attachment { filename: "facture-2026-114.pdf".into(), mime_type: "application/pdf".into(), size: 88_000, part: usize::MAX, ..Default::default() });
         }
-        store.save_body(id, &BodyUpdate { text: parsed.text, html: parsed.html, eml_path, attachments })?;
+        store.save_body(id, &BodyUpdate { text: parsed.text, html: parsed.html, eml_path, attachments, authenticated: None })?;
     }
 
     // Le début du fil, et de quoi remplir les autres dossiers.

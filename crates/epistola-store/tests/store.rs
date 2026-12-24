@@ -41,7 +41,7 @@ fn msg(folder: FolderId, uid: u32, from: &str, subject: &str) -> NewMessage {
 }
 
 fn query(view: View) -> ListQuery {
-    ListQuery { account: None, view, category: None, search: String::new(), limit: 100 }
+    ListQuery { account: None, view, category: None, search: String::new(), limit: 100, sort: Default::default(), only: Default::default() }
 }
 
 fn search(s: &Store, q: &str) -> Vec<String> {
@@ -263,7 +263,11 @@ fn accounts_are_customized_and_forgotten() {
     assert_eq!(s.favourites(Some(a)).unwrap(), None);
     s.set_favourites(Some(a), &["sent".into(), "label:Vacances".into()]).unwrap();
     assert_eq!(s.favourites(Some(a)).unwrap().unwrap(), ["sent", "label:Vacances"]);
-    assert_eq!(s.favourites(None).unwrap(), None);
+    assert_eq!(s.favourites(None).unwrap().unwrap(), ["sent", "label:Vacances"], "les mêmes pour tous, sauf demande");
+    s.set_setting("favourites_by_account", "1").unwrap();
+    s.set_favourites(Some(a), &["trash".into()]).unwrap();
+    assert_eq!(s.favourites(Some(a)).unwrap().unwrap(), ["trash"]);
+    assert_eq!(s.favourites(None).unwrap().unwrap(), ["sent", "label:Vacances"]);
 
     let (pro, perso) = (s.add_signature("Pro", "Moi\nAtelier").unwrap(), s.add_signature("Perso", "Bises").unwrap());
     let name = |s: &Store| s.default_signature(a).unwrap().map(|x| x.name);
@@ -279,5 +283,5 @@ fn accounts_are_customized_and_forgotten() {
     assert_eq!(name(&s).as_deref(), Some("Pro"));
 
     s.delete_account(a).unwrap();
-    assert_eq!(s.favourites(Some(a)).unwrap(), None);
+    assert_ne!(s.favourites(Some(a)).unwrap().unwrap_or_default(), ["trash"]);
 }

@@ -5,7 +5,7 @@ use crate::widgets::*;
 use epistola_core::{Account, AccountId, AccountState, View};
 use epistola_store::Counts;
 use relm4::Sender;
-use relm4::gtk::{self, prelude::*};
+use relm4::gtk::{self, gdk, glib, prelude::*};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -104,9 +104,7 @@ impl Sidebar {
         let fixed = |v: &View| (v.clone(), String::new());
         let shape: Shape = match favourites {
             None => {
-                // Présents seulement quand ils servent, pour garder la colonne des maquettes.
-                let useful = |v: &&View| !matches!(v, View::Archive | View::Spam | View::Reminders) || *v == view || counts.views.get(v).is_some_and(|n| *n > 0);
-                [View::FOLDERS.iter().filter(useful).map(fixed).collect(), View::SMART.iter().map(fixed).collect(), labels().collect(), Vec::new()]
+                [View::FOLDERS.iter().map(fixed).collect(), View::SMART.iter().map(fixed).collect(), labels().collect(), Vec::new()]
             }
             Some(keys) => {
                 let chosen = |v: &View| *v == View::Inbox || keys.contains(&v.key());
@@ -257,6 +255,16 @@ impl Sidebar {
                 let button = gtk::Button::builder().css_classes(["ep-nav"]).child(&row).build();
                 let v = view.clone();
                 on_click(&button, &self.sender, move || Msg::SelectView(v.clone()));
+                if !matches!(view, View::Sent | View::Drafts | View::All | View::Reminders | View::Today | View::Unread | View::Parcels | View::Invoices | View::Vip) {
+                    let drop = gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
+                    let (s, v) = (self.sender.clone(), view.clone());
+                    drop.connect_drop(move |_, value, _, _| {
+                        let Ok(ids) = value.get::<glib::BoxedAnyObject>().map(|o| o.try_borrow::<Vec<epistola_core::MessageId>>().map(|i| i.clone()).unwrap_or_default()) else { return false };
+                        s.emit(Msg::Dropped(ids, v.clone()));
+                        true
+                    });
+                    button.add_controller(drop);
+                }
                 to.append(&button);
                 self.rows.push((view.clone(), button, count));
             }

@@ -1,9 +1,10 @@
-//! Fenêtre de rédaction : texte et Markdown léger, brouillon enregistré tout seul.
+//! Fenêtre de rédaction : texte mis en forme, brouillon enregistré tout seul.
 
 use crate::app::{Msg, Shared};
+use crate::editor::{Editor, is_image};
 use crate::widgets::*;
 use epistola_core::compose::{Draft, format_addresses, parse_addresses};
-use epistola_core::{Account, AccountId, Signature, signature};
+use epistola_core::{Account, AccountId, Signature, rich};
 use relm4::adw::{self, prelude::*};
 use relm4::gtk::{self, gio, glib};
 use relm4::Sender;
@@ -21,7 +22,9 @@ struct Compose {
     cc: gtk::Entry,
     bcc: gtk::Entry,
     subject: gtk::Entry,
-    body: gtk::TextView,
+    editor: Rc<Editor>,
+    /// Texte repris au dernier passage par l'éditeur.
+    html: RefCell<Option<String>>,
     files_box: gtk::FlowBox,
     files: RefCell<Vec<PathBuf>>,
     /// Suite d'un fil, conservée telle quelle.
@@ -31,6 +34,7 @@ struct Compose {
     done: Cell<bool>,
     signatures: Vec<Signature>,
     signature: gtk::DropDown,
+    quiet: Cell<bool>,
     outbox: PathBuf,
     store: Shared,
     sender: Sender<Msg>,
@@ -59,7 +63,13 @@ pub fn open(parent: &impl IsA<gtk::Window>, store: &Shared, outbox: PathBuf, sen
     let mut signature_names = vec!["Sans signature"];
     signature_names.extend(signatures.iter().map(|s| s.name.as_str()));
     let signature = gtk::DropDown::from_strings(&signature_names);
-    let c = Rc::new(Compose {
+    let html = match &d.html {
+        Some(h) => rich::clean(h),
+        None => rich::from_text(&d.body, &signatures),
+    };
+    let present = signatures.iter().position(|s| html.contains(&format!("class=\"{}\"", rich::signature_class(s.id))));
+    signature.set_selected(present.map_or(0, |i| i as u32 + 1));
+    let c = Rc::new_cyclic(|me: &std::rc::Weak<Compose>| Compose {
         window,
         toasts: adw::ToastOverlay::new(),
         accounts,
@@ -68,7 +78,18 @@ pub fn open(parent: &impl IsA<gtk::Window>, store: &Shared, outbox: PathBuf, sen
         cc: entry(),
         bcc: entry(),
         subject: entry(),
-        body: gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).left_margin(20).right_margin(20).top_margin(16).bottom_margin(16).vexpand(true).build(),
+        editor: Editor::new(
+            &html,
+            {
+                let me = me.clone();
+                move || me.upgrade().iter().for_each(Compose::pick_files)
+            },
+            {
+                let me = me.clone();
+                move |text| me.upgrade().iter().for_each(|c| c.toast(&text))
+            },
+        ),
+        html: RefCell::new(Some(html)),
         files_box: gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).margin_start(14).margin_end(14).max_children_per_line(4).build(),
         files: RefCell::new(d.attachments.clone()),
         base: d.clone(),
@@ -76,6 +97,7 @@ pub fn open(parent: &impl IsA<gtk::Window>, store: &Shared, outbox: PathBuf, sen
         done: Cell::new(false),
         signatures,
         signature,
+        quiet: Cell::new(false),
         outbox,
         store: store.clone(),
         sender: sender.clone(),
@@ -84,15 +106,17 @@ pub fn open(parent: &impl IsA<gtk::Window>, store: &Shared, outbox: PathBuf, sen
     c.cc.set_text(&format_addresses(&d.cc));
     c.bcc.set_text(&format_addresses(&d.bcc));
     c.subject.set_text(&d.subject);
-    let buffer = c.body.buffer();
-    buffer.begin_irreversible_action();
-    buffer.set_text(&d.body);
-    buffer.end_irreversible_action();
-    c.show_signature();
-    c.body.buffer().place_cursor(&c.body.buffer().start_iter());
+    if !start.unsaved && let Ok(d) = c.draft() {
+        // Ce que contient la fenêtre avant qu'on y touche.
+        c.saved.borrow_mut().0 = d;
+    }
     build(&c);
     c.window.present();
-    if d.to.is_empty() { c.to.grab_focus() } else { c.body.grab_focus() };
+    if d.to.is_empty() {
+        c.to.grab_focus();
+    } else {
+        c.editor.focus();
+    }
 }
 
 fn field(name: &str, w: &impl IsA<gtk::Widget>) -> gtk::Box {
@@ -127,10 +151,11 @@ fn build(c: &Rc<Compose>) {
     more.set_active(!c.base.cc.is_empty() || !c.base.bcc.is_empty());
     form.append(&revealer);
     form.append(&field("Objet", &c.subject));
-    form.append(&gtk::ScrolledWindow::builder().child(&c.body).hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).build());
+    form.append(&c.editor.toolbar);
+    form.append(&c.editor.view);
     form.append(&c.files_box);
     let foot = gtk::Box::builder().css_classes(["ep-compose-foot"]).spacing(8).build();
-    let hint = ellipsis("**gras**, *italique*, listes et liens en Markdown", &["meta"]);
+    let hint = ellipsis("Glisse une image dans le texte, ou un fichier pour le joindre", &["meta"]);
     hint.set_hexpand(true);
     foot.append(&hint);
     foot.append(&gtk::Label::builder().label("Signature").css_classes(["meta"]).mnemonic_widget(&c.signature).build());
@@ -150,30 +175,31 @@ fn build(c: &Rc<Compose>) {
 
     let w = Rc::downgrade(c);
     c.signature.connect_selected_notify(move |d| {
-        if let Some(c) = w.upgrade() {
-            // Rien à faire quand la liste ne fait que suivre le texte.
-            let chosen = (d.selected() as usize).checked_sub(1).and_then(|i| c.signatures.get(i));
-            if chosen.map(|s| s.body.trim_end()) != signature::find(&c.text()) {
-                c.sign(chosen);
-            }
+        if let Some(c) = w.upgrade().filter(|c| !c.quiet.get()) {
+            c.editor.sign((d.selected() as usize).checked_sub(1).and_then(|i| c.signatures.get(i)), false);
         }
     });
     let w = Rc::downgrade(c);
     let before = Cell::new(c.account());
     c.from.connect_selected_notify(move |_| {
         let Some(c) = w.upgrade() else { return };
-        let default = |a: AccountId| c.store.borrow().default_signature(a).ok().flatten();
+        let default = |a: AccountId| {
+            let s = c.store.borrow().default_signature(a).ok().flatten();
+            s.and_then(|s| c.signatures.iter().position(|k| k.id == s.id)).map_or(0, |i| i as u32 + 1)
+        };
         let (old, new) = (default(before.replace(c.account())), default(c.account()));
-        // Une signature choisie ou retouchée à la main reste en place.
-        if old != new && old.as_ref().map(|s| s.body.trim_end()) == signature::find(&c.text()) {
-            c.sign(new.as_ref());
-            c.show_signature();
+        // Une signature choisie exprès reste en place.
+        if old != new && old == c.signature.selected() {
+            c.quiet.set(true);
+            c.signature.set_selected(new);
+            c.quiet.set(false);
+            c.editor.sign((new as usize).checked_sub(1).and_then(|i| c.signatures.get(i)), true);
         }
     });
     let w = Rc::downgrade(c);
     send.connect_clicked(move |_| {
         if let Some(c) = w.upgrade() {
-            c.send();
+            c.with_text(Compose::send);
         }
     });
     let w = Rc::downgrade(c);
@@ -184,19 +210,24 @@ fn build(c: &Rc<Compose>) {
     });
     let w = Rc::downgrade(c);
     attach.connect_clicked(move |_| {
-        let Some(c) = w.upgrade() else { return };
-        let w = Rc::downgrade(&c);
-        gtk::FileDialog::builder().title("Joindre des fichiers").build().open_multiple(Some(&c.window), gio::Cancellable::NONE, move |r| {
-            if let (Ok(list), Some(c)) = (r, w.upgrade()) {
-                c.add_files((0..list.n_items()).filter_map(|i| list.item(i).and_downcast::<gio::File>()));
-            }
-        });
+        if let Some(c) = w.upgrade() {
+            c.pick_files();
+        }
     });
     let drop = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::COPY);
+    // Avant la vue web, qui ouvrirait le fichier à la place du message.
+    drop.set_propagation_phase(gtk::PropagationPhase::Capture);
     let w = Rc::downgrade(c);
-    drop.connect_drop(move |_, value, _, _| match (value.get::<gtk::gdk::FileList>(), w.upgrade()) {
+    drop.connect_drop(move |_, value, x, y| match (value.get::<gtk::gdk::FileList>(), w.upgrade()) {
         (Ok(l), Some(c)) => {
-            c.add_files(l.files().into_iter());
+            let in_text = c.window.compute_point(&c.editor.view, &gtk::graphene::Point::new(x as f32, y as f32)).is_some_and(|p| c.editor.view.contains(p.x().into(), p.y().into()));
+            let (images, others): (Vec<_>, Vec<_>) = l.files().into_iter().partition(|f| in_text && f.path().is_some_and(|p| is_image(&p)));
+            for path in images.iter().filter_map(|f| f.path()) {
+                if let Err(e) = c.editor.insert_image(&path) {
+                    c.toast(&format!("Image illisible : {e}"));
+                }
+            }
+            c.add_files(others.into_iter());
             true
         }
         _ => false,
@@ -210,8 +241,10 @@ fn build(c: &Rc<Compose>) {
         let Some(c) = w.upgrade() else { return glib::Propagation::Proceed };
         let ctrl = state.contains(gtk::gdk::ModifierType::CONTROL_MASK);
         match key {
-            gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter if ctrl => c.send(),
+            gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter if ctrl => c.with_text(Compose::send),
             gtk::gdk::Key::w if ctrl => c.window.close(),
+            // L'éditeur garderait ce raccourci pour lui.
+            gtk::gdk::Key::q if ctrl => c.sender.emit(Msg::Quit),
             _ => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
@@ -220,20 +253,38 @@ fn build(c: &Rc<Compose>) {
 
     // La fenêtre garde l'état en vie ; tout se libère à sa fermeture.
     let keep = RefCell::new(Some(c.clone()));
+    let sender = c.sender.clone();
     c.window.connect_close_request(move |_| {
         if let Some(c) = keep.borrow().as_ref()
-            && !c.save() {
+            && !c.done.get() {
+                // Le texte se lit d'abord dans l'éditeur ; la fenêtre se referme ensuite.
+                c.with_text(|c| {
+                    if c.save() {
+                        c.done.set(true);
+                        c.window.close();
+                    } else {
+                        c.sender.emit(Msg::ComposeStays);
+                    }
+                });
                 return glib::Propagation::Stop;
             }
         keep.take();
+        sender.emit(Msg::ComposeClosed);
         glib::Propagation::Proceed
     });
     let w = Rc::downgrade(c);
-    glib::timeout_add_local(Duration::from_secs(30), move || match w.upgrade() {
+    let turns = Cell::new(0);
+    glib::timeout_add_local(Duration::from_secs(5), move || match w.upgrade() {
         Some(c) if !c.done.get() => {
-            // Une adresse à moitié tapée n'est pas une erreur à signaler ici.
-            if c.draft().is_ok() {
-                c.save();
+            turns.set((turns.get() + 1) % 6);
+            let save = turns.get() == 0;
+            if save || c.editor.is_dirty() {
+                c.with_text(move |c| {
+                    // Une adresse à moitié tapée n'est pas une erreur à signaler ici.
+                    if save && !c.done.get() && c.draft().is_ok() {
+                        c.save();
+                    }
+                });
             }
             glib::ControlFlow::Continue
         }
@@ -242,29 +293,23 @@ fn build(c: &Rc<Compose>) {
 }
 
 impl Compose {
-    fn text(&self) -> String {
-        let b = self.body.buffer();
-        b.text(&b.start_iter(), &b.end_iter(), false).into()
+    /// Relit l'éditeur, puis continue avec un `draft` à jour.
+    fn with_text(self: &Rc<Self>, then: impl FnOnce(&Rc<Self>) + 'static) {
+        let c = self.clone();
+        glib::spawn_future_local(async move {
+            let html = c.editor.read().await;
+            *c.html.borrow_mut() = Some(html);
+            then(&c);
+        });
     }
 
-    /// Change la signature sans toucher au texte ni à la citation ; Ctrl+Z revient en arrière.
-    fn sign(&self, s: Option<&Signature>) {
-        let b = self.body.buffer();
-        let cursor = b.cursor_position();
-        let text = signature::swap(&self.text(), &self.signatures, s.map(|s| s.body.as_str()));
-        b.begin_user_action();
-        b.delete(&mut b.start_iter(), &mut b.end_iter());
-        b.insert(&mut b.start_iter(), &text);
-        b.end_user_action();
-        b.place_cursor(&b.iter_at_offset(cursor));
-    }
-
-    /// Accorde la liste avec la signature présente dans le texte.
-    fn show_signature(&self) {
-        let text = self.text();
-        let present = signature::find(&text);
-        let at = self.signatures.iter().position(|s| Some(s.body.trim_end()) == present);
-        self.signature.set_selected(at.map_or(0, |i| i as u32 + 1));
+    fn pick_files(self: &Rc<Self>) {
+        let w = Rc::downgrade(self);
+        gtk::FileDialog::builder().title("Joindre des fichiers").build().open_multiple(Some(&self.window), gio::Cancellable::NONE, move |r| {
+            if let (Ok(list), Some(c)) = (r, w.upgrade()) {
+                c.add_files((0..list.n_items()).filter_map(|i| list.item(i).and_downcast::<gio::File>()));
+            }
+        });
     }
 
     fn account(&self) -> AccountId {
@@ -278,7 +323,8 @@ impl Compose {
             cc: list(&self.cc)?,
             bcc: list(&self.bcc)?,
             subject: self.subject.text().trim().into(),
-            body: self.text(),
+            body: rich::to_text(self.html.borrow().as_deref().unwrap_or_default()),
+            html: self.html.borrow().clone(),
             attachments: self.files.borrow().clone(),
             ..self.base.clone()
         })
@@ -288,7 +334,10 @@ impl Compose {
         self.toasts.add_toast(adw::Toast::builder().title(glib::markup_escape_text(text)).build());
     }
 
-    fn send(&self) {
+    fn send(self: &Rc<Self>) {
+        if self.done.get() {
+            return;
+        }
         let draft = match self.draft() {
             Ok(d) => d,
             Err(e) => return self.toast(&e),
@@ -365,7 +414,8 @@ impl Compose {
 
     fn add_files(self: &Rc<Self>, files: impl Iterator<Item = gio::File>) {
         self.files.borrow_mut().extend(files.filter_map(|f| f.path()).filter(|p| p.is_file()));
-        let total: u64 = self.files.borrow().iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum();
+        let inside = self.html.borrow().as_ref().map_or(0, |h| h.len() as u64 * 3 / 4);
+        let total: u64 = inside + self.files.borrow().iter().filter_map(|p| p.metadata().ok()).map(|m| m.len()).sum::<u64>();
         if total > 20 << 20 {
             self.toast("Plus de 20 Mo de pièces jointes : certains serveurs refuseront ce message");
         }

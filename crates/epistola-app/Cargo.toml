@@ -14,6 +14,9 @@ webkit6 = { version = "0.5", features = ["v2_44"] }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
 tempfile = "3"
 
 [build-dependencies]

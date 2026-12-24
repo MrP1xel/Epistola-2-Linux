@@ -2,12 +2,15 @@
 
 use crate::app::{Act, Msg};
 use crate::avatar::avatar;
+use crate::logos::{Logos, sender_avatar};
 use crate::widgets::*;
 use epistola_core::parcel::{Badge, STEPS, Tone};
+use epistola_core::text::Hint;
 use epistola_core::{Account, Category, MessageId, View, text};
-use epistola_store::MessageRow;
+use epistola_store::{MessageRow, Only, Sort};
 use relm4::Sender;
-use relm4::gtk::{self, gio, glib, prelude::*};
+use relm4::adw;
+use relm4::gtk::{self, gdk, gio, glib, prelude::*};
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -19,10 +22,15 @@ struct Item {
     day: Option<String>,
     who: String,
     time: String,
-    info: String,
+    snippet: String,
+    hints: Vec<Hint>,
+    logo: Option<gdk::Texture>,
     /// Boîte qui a reçu le message, quand la liste en mélange plusieurs.
     account: Option<Account>,
 }
+
+/// Allume ou éteint un filtre.
+type Set = fn(&mut Only, bool);
 
 pub struct MessageList {
     pub root: gtk::Box,
@@ -32,6 +40,10 @@ pub struct MessageList {
     /// `None` : l'onglet Tout.
     tab_buttons: Vec<(Option<Category>, gtk::ToggleButton)>,
     header: gtk::Stack,
+    select: gtk::ToggleButton,
+    sorts: Vec<(Sort, gtk::CheckButton)>,
+    filter: gtk::MenuButton,
+    logos: Rc<Logos>,
     bulk_label: gtk::Label,
     banner: gtk::Label,
     body: gtk::Stack,
@@ -44,26 +56,43 @@ pub struct MessageList {
 }
 
 impl MessageList {
-    pub fn new(sender: &Sender<Msg>) -> Self {
+    pub fn new(sender: &Sender<Msg>, logos: Rc<Logos>, sort: Sort) -> Self {
         let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).css_classes(["ep-list-pane"]).width_request(340).build();
         let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(20).margin_start(26).margin_end(24).margin_bottom(4).build();
         let title = ellipsis("", &["serif", "ep-list-title"]);
         let subtitle = ellipsis("", &["meta"]);
-        let names = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        names.append(&title);
-        names.append(&subtitle);
+        let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).hexpand(true).build();
+        texts.append(&title);
+        texts.append(&subtitle);
+        let names = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        names.append(&texts);
+        let select = gtk::ToggleButton::builder().tooltip_text("Sélectionner plusieurs messages").css_classes(["ep-icon", "ep-select"]).valign(gtk::Align::Center).build();
+        select.set_child(Some(&adw::ButtonContent::builder().icon_name("epistola-select-symbolic").label("Sélectionner").build()));
+        select.update_property(&[gtk::accessible::Property::Label("Sélectionner plusieurs messages")]);
+        let s = sender.clone();
+        select.connect_toggled(move |b| s.emit(Msg::Selecting(b.is_active())));
+        names.append(&select);
+        let (sort_button, sorts) = sort_menu(sender, sort);
+        names.append(&sort_button);
+        let filter = filter_menu(sender);
+        names.append(&filter);
 
         let bulk = gtk::Box::builder().spacing(4).valign(gtk::Align::Center).build();
         let bulk_label = label("", &["ep-sender"]);
         bulk_label.set_hexpand(true);
         bulk.append(&bulk_label);
-        for (icon, tip, act) in [
-            ("epistola-archive-symbolic", "Archiver", Act::Archive), ("user-trash-symbolic", "Corbeille", Act::Trash),
-            ("epistola-flag-symbolic", "Signaler", Act::ToggleFlag), ("mail-read-symbolic", "Lu / non lu", Act::ToggleRead),
+        let bulk_all = link_button("Tout", sender, || Msg::SelectAll);
+        bulk_all.set_tooltip_text(Some("Tout sélectionner (Ctrl+A)"));
+        bulk.append(&bulk_all);
+        for (icon, tip, msg) in [
+            ("epistola-archive-symbolic", "Archiver", Msg::Act(Act::Archive)), ("user-trash-symbolic", "Corbeille", Msg::Act(Act::Trash)),
+            ("epistola-move-symbolic", "Déplacer vers…", Msg::PickFolder), ("epistola-tag-symbolic", "Étiqueter…", Msg::PickLabel),
+            ("epistola-read-symbolic", "Marquer lu ou non lu", Msg::Act(Act::ToggleRead)), ("epistola-flag-symbolic", "Signaler", Msg::Act(Act::ToggleFlag)),
+            ("dialog-warning-symbolic", "Indésirable", Msg::Act(Act::Spam)),
         ] {
-            bulk.append(&icon_button(icon, tip, sender, move || Msg::Act(act.clone())));
+            bulk.append(&icon_button(icon, tip, sender, move || msg.clone()));
         }
-        bulk.append(&icon_button("window-close-symbolic", "Annuler la sélection", sender, || Msg::Escape));
+        bulk.append(&icon_button("window-close-symbolic", "Quitter la sélection", sender, || Msg::Selecting(false)));
         let header = gtk::Stack::new();
         header.add_named(&names, Some("title"));
         header.add_named(&bulk, Some("bulk"));
@@ -130,7 +159,7 @@ impl MessageList {
         body.add_named(&scroll, Some("list"));
         body.add_named(&empty, Some("empty"));
         root.append(&body);
-        Self { root, title, subtitle, tabs, tab_buttons, header, bulk_label, banner, body, empty, view, model, selection, items: Vec::new(), quiet }
+        Self { root, title, subtitle, tabs, tab_buttons, header, select, sorts, filter, logos, bulk_label, banner, body, empty, view, model, selection, items: Vec::new(), quiet }
     }
 
     pub fn set_header(&self, title: &str, subtitle: &str, tab: Option<Option<Category>>) {
@@ -142,18 +171,48 @@ impl MessageList {
         }
     }
 
-    /// Un point signale les onglets où des messages attendent.
+    /// Non lus de chaque onglet.
     pub fn set_unread(&self, unread: &HashMap<Category, i64>) {
         for (c, b) in self.tab_buttons.iter().filter_map(|(c, b)| Some((c.as_ref()?, b))) {
             let n = unread.get(c).copied().unwrap_or(0);
-            b.set_label(&if n > 0 { format!("{} •", c.label()) } else { c.label().to_owned() });
+            b.set_label(&match n {
+                0 => c.label().to_owned(),
+                1..=99 => format!("{} {n}", c.label()),
+                _ => format!("{} 99+", c.label()),
+            });
+            set_class(b, "waiting", n > 0);
             b.set_tooltip_text((n > 0).then(|| format!("{n} non lu{}", if n > 1 { "s" } else { "" })).as_deref());
         }
     }
 
     pub fn set_bulk(&self, count: usize) {
-        self.header.set_visible_child_name(if count > 1 { "bulk" } else { "title" });
-        self.bulk_label.set_label(&format!("{count} sélectionnés"));
+        let selecting = self.select.is_active();
+        self.header.set_visible_child_name(if count > 1 || selecting { "bulk" } else { "title" });
+        self.bulk_label.set_label(&match count {
+            0 => "Coche des messages".to_owned(),
+            1 => "1 sélectionné".to_owned(),
+            n => format!("{n} sélectionnés"),
+        });
+    }
+
+    pub fn is_selecting(&self) -> bool {
+        self.select.is_active()
+    }
+
+    /// Mode sélection : une case à la place des pastilles, et un clic coche la ligne.
+    pub fn set_selecting(&self, on: bool) {
+        self.select.set_active(on);
+        set_class(&self.root, "ep-selecting", on);
+    }
+
+    pub fn set_filter(&self, only: Only) {
+        set_class(&self.filter, "active", only.any());
+    }
+
+    pub fn set_sort(&self, sort: Sort) {
+        for (s, b) in &self.sorts {
+            b.set_active(*s == sort);
+        }
     }
 
     pub fn set_banner(&self, text: Option<&str>) {
@@ -161,15 +220,12 @@ impl MessageList {
         self.banner.set_label(text.unwrap_or_default());
     }
 
-    pub fn set_rows(&mut self, rows: Vec<MessageRow>, accounts: &[Account], view: &View, show_account: bool, empty: &str) {
+    pub fn set_rows(&mut self, rows: Vec<MessageRow>, accounts: &[Account], view: &View, show_account: bool, sort: Sort, empty: &str) {
         let now = epistola_store::now();
         let mut previous = String::new();
         let new: Vec<Item> = rows
             .into_iter()
             .map(|row| {
-                let day = text::day_label(row.date, now);
-                let first = day != previous;
-                previous.clone_from(&day);
                 let outgoing = matches!(view, View::Sent | View::Drafts);
                 let who = if outgoing {
                     let to = row.to.iter().map(|a| a.display()).collect::<Vec<_>>().join(", ");
@@ -179,7 +235,17 @@ impl MessageList {
                 };
                 let time = row.snoozed_until.filter(|t| *t > now).map_or_else(|| text::short_time(row.date, now), |t| text::full_time(t, now));
                 let account = accounts.iter().find(|a| show_account && a.id == row.account_id).cloned();
-                Item { info: info(&row), account, day: first.then_some(day), who, time, row }
+                let day = match sort {
+                    Sort::Newest | Sort::Oldest => text::day_label(row.date, now),
+                    Sort::Sender if !outgoing => who.to_uppercase(),
+                    _ => String::new(),
+                };
+                let first = day != previous;
+                previous.clone_from(&day);
+                let (snippet, hints) = text::tidy(&row.snippet);
+                // Un expéditeur que le serveur dit usurpé n'emprunte pas le logo de la marque.
+                let logo = (!outgoing && *view != View::Spam && row.authenticated != Some(false)).then(|| self.logos.get(row.from.domain())).flatten();
+                Item { snippet, hints, logo, account, day: first.then_some(day), who, time, row }
             })
             .collect();
         self.empty.set_label(empty);
@@ -261,25 +327,62 @@ fn ids(sel: &gtk::MultiSelection) -> Vec<MessageId> {
         .collect()
 }
 
-/// « Signalé · fil de 3 »
-fn info(r: &MessageRow) -> String {
-    let mut parts = Vec::new();
-    if r.is_flagged {
-        parts.push("Signalé".to_owned());
+fn sort_menu(sender: &Sender<Msg>, current: Sort) -> (gtk::MenuButton, Vec<(Sort, gtk::CheckButton)>) {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    content.append(&label("TRIER PAR", &["ep-section"]));
+    let mut buttons: Vec<(Sort, gtk::CheckButton)> = Vec::new();
+    for (sort, _, name) in Sort::ALL {
+        let b = gtk::CheckButton::builder().label(name).active(sort == current).build();
+        if let Some((_, first)) = buttons.first() {
+            b.set_group(Some(first));
+        }
+        let s = sender.clone();
+        b.connect_toggled(move |b| {
+            if b.is_active() {
+                s.emit(Msg::Sort(sort));
+            }
+        });
+        content.append(&b);
+        buttons.push((sort, b));
     }
-    if r.is_vip {
-        parts.push("VIP".into());
+    (menu_button("epistola-sort-symbolic", "Trier", &content), buttons)
+}
+
+fn filter_menu(sender: &Sender<Msg>) -> gtk::MenuButton {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    content.append(&label("N'AFFICHER QUE", &["ep-section"]));
+    let filters: [(&str, Set); 3] = [("Non lus", |o, on| o.unread = on), ("Avec pièce jointe", |o, on| o.attachment = on), ("Signalés", |o, on| o.flagged = on)];
+    for (name, set) in filters {
+        let b = gtk::CheckButton::with_label(name);
+        let s = sender.clone();
+        b.connect_toggled(move |b| s.emit(Msg::Filter(set, b.is_active())));
+        content.append(&b);
     }
-    if r.is_answered {
-        parts.push("Répondu".into());
-    }
-    if r.thread_count > 1 {
-        parts.push(format!("fil de {}", r.thread_count));
-    }
-    if let Some(c) = r.category.filter(|c| *c != Category::Primary) {
-        parts.push(c.label().into());
-    }
-    parts.join(" · ")
+    menu_button("epistola-filter-symbolic", "Filtrer", &content)
+}
+
+fn menu_button(icon: &str, tip: &str, content: &gtk::Box) -> gtk::MenuButton {
+    let b = gtk::MenuButton::builder().icon_name(icon).tooltip_text(tip).css_classes(["ep-icon"]).valign(gtk::Align::Center).popover(&gtk::Popover::builder().child(content).build()).build();
+    b.update_property(&[gtk::accessible::Property::Label(tip)]);
+    b
+}
+
+fn small_icon(icon: &str, tip: &str) -> gtk::Image {
+    gtk::Image::builder().icon_name(icon).pixel_size(14).css_classes(["meta"]).tooltip_text(tip).build()
+}
+
+/// Ce que l'aperçu contenait à la place des adresses.
+fn hint(h: Hint) -> gtk::Box {
+    let (icon, name) = match h {
+        Hint::Image => ("epistola-image-symbolic", "Image"),
+        Hint::Map => ("epistola-map-symbolic", "Lien Maps"),
+        Hint::Video => ("epistola-video-symbolic", "Vidéo YouTube"),
+        Hint::Link => ("epistola-link-symbolic", "Lien"),
+    };
+    let pill = gtk::Box::builder().css_classes(["ep-hint"]).spacing(4).build();
+    pill.append(&gtk::Image::builder().icon_name(icon).pixel_size(13).build());
+    pill.append(&label(name, &[]));
+    pill
 }
 
 /// Pastille « En livraison · Livraison aujourd'hui », suivie des étapes franchies.
@@ -305,11 +408,27 @@ fn parcel(b: &Badge) -> gtk::Box {
 fn build_row(d: &Item, sender: &Sender<Msg>, selection: &gtk::MultiSelection, item: &gtk::ListItem) -> gtk::Box {
     let r = &d.row;
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    if let Some(day) = &d.day {
+    if let Some(day) = d.day.as_ref().filter(|d| !d.is_empty()) {
         outer.append(&label(day, &["ep-day"]));
     }
     let row = gtk::Box::builder().css_classes(["ep-row"]).spacing(12).build();
     row.append(&gtk::Box::builder().css_classes(["ep-dot"]).valign(gtk::Align::Start).margin_top(6).opacity(if r.is_read { 0.0 } else { 1.0 }).build());
+    // La case prend la place de la pastille au survol, ou pour toutes les lignes en mode sélection.
+    let who = gtk::Overlay::builder().css_classes(["ep-who"]).valign(gtk::Align::Start).child(&sender_avatar(d.who.trim_start_matches("À : "), &r.from.addr, d.logo.as_ref(), 38)).build();
+    let check = gtk::CheckButton::builder().css_classes(["ep-check"]).halign(gtk::Align::Center).valign(gtk::Align::Center).tooltip_text("Sélectionner").focusable(false).build();
+    item.bind_property("selected", &check, "active").sync_create().build();
+    who.add_overlay(&check);
+    let pick = gtk::GestureClick::new();
+    pick.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let (sel, it) = (selection.clone(), item.downgrade());
+    pick.connect_pressed(move |g, _, _, _| {
+        if let Some(it) = it.upgrade() {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            toggle(&sel, it.position());
+        }
+    });
+    who.add_controller(pick);
+    row.append(&who);
     let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).hexpand(true).build();
     let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let from = ellipsis(&d.who, &["from", if r.is_read { "read" } else { "unread" }]);
@@ -326,19 +445,47 @@ fn build_row(d: &Item, sender: &Sender<Msg>, selection: &gtk::MultiSelection, it
     }
     top.append(&label(&d.time, &["info"]));
     texts.append(&top);
-    texts.append(&ellipsis(if r.subject.is_empty() { "(sans objet)" } else { &r.subject }, &["subject"]));
+    let second = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let subject = ellipsis(if r.subject.is_empty() { "(sans objet)" } else { &r.subject }, &["subject"]);
+    subject.set_hexpand(true);
+    second.append(&subject);
+    if r.is_answered {
+        second.append(&small_icon("mail-reply-sender-symbolic", "Répondu"));
+    }
+    if r.thread_count > 1 {
+        let tip = format!("Fil de {} messages", r.thread_count);
+        second.append(&small_icon("epistola-thread-symbolic", &tip));
+        second.append(&label(&r.thread_count.to_string(), &["info"]));
+    }
+    if r.is_vip {
+        second.append(&small_icon("starred-symbolic", "VIP"));
+    }
+    if r.is_flagged {
+        let flag = small_icon("epistola-flag-symbolic", "Signalé");
+        flag.add_css_class("flagged");
+        second.append(&flag);
+    }
+    texts.append(&second);
     if let Some(b) = &r.parcel {
         // Pour ces mails, l'extrait ne serait que des liens.
         texts.append(&parcel(b));
-    } else if !r.snippet.is_empty() {
-        let s = ellipsis(&r.snippet, &["snippet"]);
+    } else if !d.snippet.is_empty() {
+        let s = ellipsis(&d.snippet, &["snippet"]);
         s.set_wrap(true);
         s.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         s.set_lines(2);
         texts.append(&s);
     }
-    if !d.info.is_empty() {
-        texts.append(&ellipsis(&d.info, &["info"]));
+    let category = r.category.filter(|c| *c != Category::Primary);
+    if (!d.hints.is_empty() && r.parcel.is_none()) || category.is_some() {
+        let pills = gtk::Box::builder().spacing(5).margin_top(1).build();
+        if r.parcel.is_none() {
+            d.hints.iter().for_each(|h| pills.append(&hint(*h)));
+        }
+        if let Some(c) = category {
+            pills.append(&label(c.label(), &["info"]));
+        }
+        texts.append(&pills);
     }
     row.append(&texts);
     // Le motif du classement est toujours consultable.
@@ -350,7 +497,7 @@ fn build_row(d: &Item, sender: &Sender<Msg>, selection: &gtk::MultiSelection, it
         ("epistola-archive-symbolic", "Archiver", Act::Archive),
         ("user-trash-symbolic", "Corbeille", Act::Trash),
         ("epistola-flag-symbolic", "Signaler", Act::ToggleFlag),
-        (if r.is_read { "mail-unread-symbolic" } else { "mail-read-symbolic" }, if r.is_read { "Marquer non lu" } else { "Marquer lu" }, Act::ToggleRead),
+        (if r.is_read { "epistola-unread-symbolic" } else { "epistola-read-symbolic" }, if r.is_read { "Marquer non lu" } else { "Marquer lu" }, Act::ToggleRead),
     ] {
         let b = icon_button(icon, tip, sender, move || Msg::ActOn(vec![id], act.clone()));
         // Au clavier, ces actions passent par les raccourcis et la barre d'outils.
@@ -362,9 +509,9 @@ fn build_row(d: &Item, sender: &Sender<Msg>, selection: &gtk::MultiSelection, it
     outer.append(&overlay);
 
     let menu = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_SECONDARY).build();
-    let (s, sel, item) = (sender.clone(), selection.clone(), item.downgrade());
+    let (s, sel, it) = (sender.clone(), selection.clone(), item.downgrade());
     menu.connect_pressed(move |g, _, x, y| {
-        let (Some(item), Some(widget)) = (item.upgrade(), g.widget()) else { return };
+        let (Some(item), Some(widget)) = (it.upgrade(), g.widget()) else { return };
         if !sel.is_selected(item.position()) {
             sel.select_item(item.position(), true);
         }
@@ -372,5 +519,43 @@ fn build_row(d: &Item, sender: &Sender<Msg>, selection: &gtk::MultiSelection, it
         s.emit(Msg::ContextMenu(widget, x, y));
     });
     outer.add_controller(menu);
+
+    // En mode sélection, toute la ligne coche.
+    let click = gtk::GestureClick::builder().button(gdk::BUTTON_PRIMARY).propagation_phase(gtk::PropagationPhase::Capture).build();
+    let (sel, it) = (selection.clone(), item.downgrade());
+    click.connect_pressed(move |g, _, _, _| {
+        let selecting = g.widget().and_then(|w| w.ancestor(gtk::ListView::static_type())).and_then(|l| l.parent()?.parent()?.parent()).is_some_and(|p| p.has_css_class("ep-selecting"));
+        if let Some(it) = it.upgrade().filter(|_| selecting) {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            toggle(&sel, it.position());
+        }
+    });
+    outer.add_controller(click);
+
+    // Glisser vers un dossier : toute la sélection suit si la ligne en fait partie.
+    let drag = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
+    let (sel, it) = (selection.clone(), item.downgrade());
+    drag.connect_prepare(move |_, _, _| {
+        let it = it.upgrade()?;
+        let wanted = if sel.is_selected(it.position()) { ids(&sel) } else { vec![id] };
+        Some(gdk::ContentProvider::for_value(&glib::BoxedAnyObject::new(wanted).to_value()))
+    });
+    let (sel, it) = (selection.clone(), item.downgrade());
+    drag.connect_drag_begin(move |_, drag| {
+        let n = it.upgrade().filter(|it| sel.is_selected(it.position())).map_or(1, |_| sel.selection().size());
+        let text = if n > 1 { format!("{n} messages") } else { "1 message".to_owned() };
+        if let Ok(icon) = gtk::DragIcon::for_drag(drag).downcast::<gtk::DragIcon>() {
+            icon.set_child(Some(&gtk::Label::builder().label(text).css_classes(["ep-drag"]).build()));
+        }
+    });
+    outer.add_controller(drag);
     outer
+}
+
+fn toggle(sel: &gtk::MultiSelection, position: u32) {
+    if sel.is_selected(position) {
+        sel.unselect_item(position);
+    } else {
+        sel.select_item(position, false);
+    }
 }

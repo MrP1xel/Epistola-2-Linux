@@ -520,14 +520,17 @@ dependencies = [
 
 [[package]]
 name = "epistola-app"
-version = "2.0.0-alpha.7"
+version = "2.0.0-alpha.8"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "epistola-core",
  "epistola-store",
  "epistola-sync",
  "glib-build-tools",
  "relm4",
+ "serde",
+ "serde_json",
  "tempfile",
  "tracing",
  "tracing-subscriber",
@@ -536,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-core"
-version = "2.0.0-alpha.7"
+version = "2.0.0-alpha.8"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
@@ -552,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-store"
-version = "2.0.0-alpha.7"
+version = "2.0.0-alpha.8"
 dependencies = [
  "chrono",
  "epistola-core",
@@ -564,7 +567,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-sync"
-version = "2.0.0-alpha.7"
+version = "2.0.0-alpha.8"
 dependencies = [
  "async-imap",
  "chrono",

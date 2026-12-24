@@ -15,7 +15,7 @@ pub struct Signature {
 const DELIMITER: &str = "-- \n";
 
 /// Début de la citation ou du message transféré, sinon la fin du texte.
-fn slot(body: &str) -> usize {
+pub(crate) fn slot(body: &str) -> usize {
     let mut at = 0;
     let mut previous = 0;
     for line in body.split_inclusive('\n') {

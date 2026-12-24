@@ -541,7 +541,7 @@ impl Worker {
         let parsed = mime::parse(&raw).unwrap_or_default();
         self.store.save_body(
             id,
-            &BodyUpdate { text: parsed.text, html: parsed.html, eml_path: Some(file.to_string_lossy().into_owned()), attachments: parsed.attachments },
+            &BodyUpdate { text: parsed.text, html: parsed.html, eml_path: Some(file.to_string_lossy().into_owned()), attachments: parsed.attachments, authenticated: parsed.headers.authenticated },
         )?;
         (self.emit)(SyncEvent::BodyReady(id));
         Ok(())

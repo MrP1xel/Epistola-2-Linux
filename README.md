@@ -49,7 +49,9 @@ Le courrier est dans `~/.local/share/epistola2` et `~/.cache/epistola2`.
 - Notification à chaque nouveau mail et nombre de non lus sur l'icône (docks d'Ubuntu, de Zorin OS et de KDE). Un réglage permet de continuer fenêtre fermée.
 - Archiver, supprimer, déplacer, étiqueter, signaler et rappeler plus tard, avec annulation. Les actions faites hors ligne partent à la reconnexion.
 - Recherche dans les messages téléchargés : `from:claire has:attachment before:2026-12-01 -promo`
-- Rédaction en Markdown léger, brouillons enregistrés tout seuls, annulation d'envoi pendant 5 secondes
+- Rédaction mise en forme : police, taille, couleurs, listes, citations, liens, images dans le texte et pièces jointes. Brouillons enregistrés tout seuls, annulation d'envoi pendant 5 secondes.
+- Sélection multiple avec actions groupées, glisser-déposer vers un dossier ou une étiquette, tri et filtres de la liste
+- Logo de l'expéditeur dans la liste, pris sur son propre site. Un réglage permet de ne garder que ses initiales.
 - Vidéos YouTube et cartes Google Maps affichées sous le message. `gstreamer1.0-libav` est nécessaire pour les vidéos. Les réglages permettent de ne les charger que sur demande.
 - Images distantes bloquées par défaut, HTML nettoyé, scripts coupés
 - Signatures : une globale ou une par compte, mise d'office dans le message, et changeable dans la fenêtre de rédaction

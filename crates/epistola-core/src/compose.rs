@@ -12,7 +12,11 @@ pub struct Draft {
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
     pub subject: String,
+    /// Version texte. Sans `html`, du Markdown léger mis en forme à l'envoi.
     pub body: String,
+    /// Corps mis en forme dans la fenêtre de rédaction, images comprises en `data:`.
+    #[serde(default)]
+    pub html: Option<String>,
     pub in_reply_to: Option<String>,
     pub references: Vec<String>,
     pub attachments: Vec<std::path::PathBuf>,

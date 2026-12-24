@@ -41,11 +41,7 @@ pub struct Reader {
 
 impl Reader {
     pub fn new(sender: &Sender<Msg>) -> Self {
-        let root = gtk::Stack::builder().css_classes(["ep-reader"]).width_request(420).hexpand(true).build();
-        let empty = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(16).valign(gtk::Align::Center).build();
-        empty.append(&gtk::Image::builder().icon_name(crate::APP_ID).pixel_size(84).build());
-        empty.append(&gtk::Label::builder().label("Sélectionne un message").css_classes(["meta"]).build());
-        root.add_named(&empty, Some("empty"));
+        let root = gtk::Stack::builder().css_classes(["ep-reader"]).width_request(420).hexpand(true).visible(false).build();
         let many = gtk::Label::builder().css_classes(["serif", "ep-list-title"]).build();
         root.add_named(&many, Some("many"));
 
@@ -102,24 +98,31 @@ impl Reader {
         self.playing = wanted;
     }
 
+    /// Sans message ouvert, la liste prend toute la place.
     pub fn show_none(&mut self) {
         self.stop_media();
-        self.root.set_visible_child_name("empty");
+        self.root.set_visible(false);
     }
 
     pub fn show_many(&mut self, count: usize) {
         self.stop_media();
-        self.many.set_label(&format!("{count} messages sélectionnés"));
+        self.many.set_label(&match count {
+            0 => "Coche les messages à traiter".to_owned(),
+            1 => "1 message sélectionné".to_owned(),
+            n => format!("{n} messages sélectionnés"),
+        });
         self.root.set_visible_child_name("many");
+        self.root.set_visible(true);
     }
 
     /// `players` : charger les lecteurs tout de suite, sur demande, ou jamais.
-    pub fn show(&mut self, m: &MessageDetail, thread: &[ThreadItem], o: Options, players: Option<bool>, error: Option<&str>) {
+    pub fn show(&mut self, m: &MessageDetail, thread: &[ThreadItem], o: Options, players: Option<bool>, logo: Option<&gdk::Texture>, error: Option<&str>) {
         let now = epistola_store::now();
         for b in [&self.head, &self.middle, &self.tail] {
             clear(b);
         }
         self.root.set_visible_child_name("message");
+        self.root.set_visible(true);
         let s = &self.sender.clone();
         let spam = m.folder.role == Some(FolderRole::Spam);
 
@@ -132,10 +135,7 @@ impl Reader {
         subject.set_focusable(false);
         self.head.append(&subject);
         let line = gtk::Box::builder().spacing(15).margin_top(10).margin_bottom(16).build();
-        line.append(
-            &gtk::CenterBox::builder().css_classes(["ep-avatar"]).valign(gtk::Align::Center)
-                .center_widget(&gtk::Label::new(Some(&initials(m.row.from.display())))).build(),
-        );
+        line.append(&crate::logos::sender_avatar(m.row.from.display(), &m.row.from.addr, logo, 50));
         let who = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(3).valign(gtk::Align::Center).hexpand(true).build();
         let names = gtk::Box::new(gtk::Orientation::Horizontal, 12);
         names.append(&ellipsis(m.row.from.display(), &["ep-sender"]));

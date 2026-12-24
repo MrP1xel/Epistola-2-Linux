@@ -208,6 +208,10 @@ fn favourites(store: &Shared, account: Option<AccountId>, labels: &[String], sen
     let page = adw::PreferencesPage::builder().title("Favoris").icon_name("starred-symbolic").build();
     let chosen = Rc::new(RefCell::new(store.borrow().favourites(account).ok().flatten().unwrap_or_else(usual)));
     let switches: Rc<RefCell<Vec<(String, adw::SwitchRow)>>> = Rc::default();
+    let shape = adw::PreferencesGroup::new();
+    let shared = adw::SwitchRow::builder().title("Mêmes favoris pour tous les comptes").subtitle("La colonne garde la même forme quand tu changes de compte").active(!store.borrow().separate_favourites().unwrap_or(false)).build();
+    shape.add(&shared);
+    page.add(&shape);
     let labels: Vec<View> = labels.iter().cloned().map(View::Label).collect();
     let groups: [(&str, &str, &[View]); 3] = [
         ("Dossiers", "Ceux que tu décoches restent accessibles dans « Autres dossiers », en bas de la colonne.", &View::FOLDERS[1..]),
@@ -226,6 +230,9 @@ fn favourites(store: &Shared, account: Option<AccountId>, labels: &[String], sen
             let (store, sender, chosen, k) = (store.clone(), sender.clone(), chosen.clone(), key.clone());
             row.connect_active_notify(move |r| {
                 let mut c = chosen.borrow_mut();
+                if c.contains(&k) == r.is_active() {
+                    return;
+                }
                 c.retain(|x| *x != k);
                 if r.is_active() {
                     c.push(k.clone());
@@ -238,6 +245,21 @@ fn favourites(store: &Shared, account: Option<AccountId>, labels: &[String], sen
         }
         page.add(&group);
     }
+    let (s, st, all) = (sender.clone(), store.clone(), switches.clone());
+    let current = chosen.clone();
+    shared.connect_active_notify(move |r| {
+        let saved = st.borrow().set_setting("favourites_by_account", if r.is_active() { "0" } else { "1" });
+        if let Err(e) = saved {
+            return s.emit(Msg::Toast(e.to_string()));
+        }
+        // Les interrupteurs montrent la liste qui s'applique maintenant, sans l'enregistrer.
+        let keys = st.borrow().favourites(account).ok().flatten().unwrap_or_else(usual);
+        *current.borrow_mut() = keys.clone();
+        for (key, row) in all.borrow().iter() {
+            row.set_active(keys.contains(key));
+        }
+        s.emit(Msg::Refresh);
+    });
     let group = adw::PreferencesGroup::new();
     let reset = adw::ActionRow::builder().title("Revenir aux favoris d'origine").activatable(true).build();
     reset.connect_activated(move |_| {

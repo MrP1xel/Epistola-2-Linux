@@ -2,7 +2,7 @@
 
 use crate::{Error, Result};
 use epistola_core::compose::{Draft, markdown_to_html};
-use epistola_core::{AccountId, Address, FolderRole, MessageId, mime, text};
+use epistola_core::{AccountId, Address, FolderRole, MessageId, mime, rich, text};
 use epistola_store::{BodyUpdate, NewMessage, PendingKind, Store, now};
 use lettre::message::header::ContentType;
 use lettre::message::{Attachment, Mailbox, Message, MultiPart, SinglePart};
@@ -45,8 +45,21 @@ fn build(from: &Address, d: &Draft, header_id: &str, keep_bcc: bool) -> Result<V
     let to = if everyone.is_empty() { vec![sender.clone()] } else { everyone };
     b = b.envelope(lettre::address::Envelope::new(Some(sender), to).map_err(|e| refused(&e))?);
 
-    let html = format!("<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>{}</body></html>", markdown_to_html(&d.body));
-    let alternative = MultiPart::alternative_plain_html(d.body.clone(), html);
+    let (body, images) = match &d.html {
+        Some(h) => rich::detach_images(&rich::clean(h), header_id),
+        None => (markdown_to_html(&d.body), Vec::new()),
+    };
+    let html = format!("<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>{body}</body></html>");
+    let alternative = if images.is_empty() {
+        MultiPart::alternative_plain_html(d.body.clone(), html)
+    } else {
+        let mut related = MultiPart::related().singlepart(SinglePart::html(html));
+        for i in images {
+            let kind = ContentType::parse(&i.mime).map_err(|e| refused(&e))?;
+            related = related.singlepart(Attachment::new_inline(i.cid).body(i.data, kind));
+        }
+        MultiPart::alternative().singlepart(SinglePart::plain(d.body.clone())).multipart(related)
+    };
     let message = if d.attachments.is_empty() {
         b.multipart(alternative)
     } else {
@@ -131,7 +144,7 @@ pub fn save_draft(store: &mut Store, dir: &Path, account: AccountId, d: &Draft, 
         ..Default::default()
     };
     if let Some(&row) = store.ingest(account, folder, &[new])?.first() {
-        store.save_body(row, &BodyUpdate { text: parsed.text, html: parsed.html, eml_path: Some(path.clone()), attachments: parsed.attachments })?;
+        store.save_body(row, &BodyUpdate { text: parsed.text, html: parsed.html, eml_path: Some(path.clone()), attachments: parsed.attachments, authenticated: None })?;
     }
     store.enqueue(account, None, &PendingKind::SaveDraft { eml_path: path, header_id: id.clone() })?;
     Ok(id)
@@ -159,9 +172,10 @@ pub fn read_draft(store: &Store, id: MessageId, dir: &Path) -> Result<(Draft, Op
     }
     let h = p.headers;
     let bcc = mime::bcc(&raw);
+    let html = p.html.map(|h| rich::clean(&rich::attach_images(&h, &mime::inline_images(&raw))));
     let in_reply_to = h.references.last().cloned();
     Ok((
-        Draft { to: h.to, cc: h.cc, bcc, subject: h.subject, body: p.text.unwrap_or_default().replace("\r\n", "\n"), in_reply_to, references: h.references, attachments },
+        Draft { to: h.to, cc: h.cc, bcc, subject: h.subject, body: p.text.unwrap_or_default().replace("\r\n", "\n"), html, in_reply_to, references: h.references, attachments },
         h.message_id,
     ))
 }
@@ -170,6 +184,18 @@ pub fn read_draft(store: &Store, id: MessageId, dir: &Path) -> Result<(Draft, Op
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formatted_body_keeps_its_images() {
+        let html = "<div style=\"color:red\">Voilà <img src=\"data:image/png;base64,QUJD\"></div>";
+        let d = Draft { to: vec![Address::new(None, "a@x.test")], body: "Voilà".into(), html: Some(html.into()), ..Default::default() };
+        let sent = build(&Address::new(None, "moi@x.test"), &d, "2@x", false).unwrap();
+        let p = mime::parse(&sent).unwrap();
+        assert_eq!(p.text.as_deref().map(str::trim), Some("Voilà"));
+        assert!(p.attachments.iter().all(|a| a.is_inline), "{:?}", p.attachments);
+        let back = rich::clean(&rich::attach_images(&p.html.unwrap(), &mime::inline_images(&sent)));
+        assert_eq!(back.trim(), html);
+    }
 
     #[test]
     fn bcc_stays_out_of_sent_mail_but_in_drafts() {

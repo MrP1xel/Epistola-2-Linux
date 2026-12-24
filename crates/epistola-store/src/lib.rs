@@ -6,7 +6,7 @@ mod list;
 
 pub use actions::{Action, PendingAction, PendingKind, Target, Undo};
 pub use ingest::{BodyUpdate, FlagUpdate, NewMessage};
-pub use list::{Counts, ListQuery, MessageDetail, MessageRow, ThreadItem};
+pub use list::{Counts, ListQuery, MessageDetail, MessageRow, Only, Sort, ThreadItem};
 
 use epistola_core::*;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -34,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_initial.sql"),
     include_str!("../migrations/0002_server_count.sql"),
     include_str!("../migrations/0003_accounts_signatures.sql"),
+    include_str!("../migrations/0004_authenticated.sql"),
 ];
 
 pub struct Store {
@@ -154,11 +155,21 @@ impl Store {
 
     /// Vues mises en favoris (`View::key`). `None` : jamais personnalisé.
     pub fn favourites(&self, account: Option<AccountId>) -> Result<Option<Vec<String>>> {
-        Ok(self.setting(&favourites_key(account))?.and_then(|s| serde_json::from_str(&s).ok()))
+        let read = |a| Ok::<_, Error>(self.setting(&favourites_key(a))?.and_then(|s| serde_json::from_str(&s).ok()));
+        match account.filter(|_| self.separate_favourites().unwrap_or(false)) {
+            Some(a) => Ok(read(Some(a))?.or(read(None)?)),
+            None => read(None),
+        }
     }
 
     pub fn set_favourites(&self, account: Option<AccountId>, keys: &[String]) -> Result<()> {
+        let account = account.filter(|_| self.separate_favourites().unwrap_or(false));
         self.set_setting(&favourites_key(account), &serde_json::to_string(keys)?)
+    }
+
+    /// Par défaut, la colonne garde la même forme d'un compte à l'autre.
+    pub fn separate_favourites(&self) -> Result<bool> {
+        Ok(self.setting("favourites_by_account")?.as_deref() == Some("1"))
     }
 
     // --- Signatures --------------------------------------------------------

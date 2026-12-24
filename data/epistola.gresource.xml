@@ -3,6 +3,7 @@
   <gresource prefix="/io/github/mrp1xel/Epistola2">
     <file>style.css</file>
     <file>icons/scalable/actions/epistola-archive-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-attach-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-avatar-bank-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-avatar-book-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-avatar-code-symbolic.svg</file>
@@ -27,10 +28,39 @@
     <file>icons/scalable/actions/epistola-avatar-travel-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-avatar-work-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-avatar-world-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-bold-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-bookmark-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-bullets-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-center-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-clear-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-color-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-emoji-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-filter-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-flag-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-highlight-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-image-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-inbox-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-insert-image-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-italic-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-later-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-left-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-link-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-map-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-move-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-numbers-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-quote-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-read-symbolic.svg</file>
     <file>icons/scalable/actions/epistola-receipt-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-right-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-select-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-sort-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-strike-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-tag-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-thread-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-underline-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-unread-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-unsubscribe-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-video-symbolic.svg</file>
     <file>icons/48x48/apps/io.github.mrp1xel.Epistola2.png</file>
     <file>icons/64x64/apps/io.github.mrp1xel.Epistola2.png</file>
     <file>icons/128x128/apps/io.github.mrp1xel.Epistola2.png</file>

@@ -43,6 +43,7 @@ pub struct BodyUpdate {
     pub html: Option<String>,
     pub eml_path: Option<String>,
     pub attachments: Vec<Attachment>,
+    pub authenticated: Option<bool>,
 }
 
 impl Store {
@@ -110,8 +111,9 @@ impl Store {
         let snippet = body.text.as_deref().map(|t| text::snippet(t, 160));
         tx.execute(
             "UPDATE messages SET body_text = ?2, body_html = ?3, eml_path = COALESCE(?4, eml_path), body_state = 'cached',
-               has_attachment = ?5, snippet = COALESCE(NULLIF(?6, ''), snippet) WHERE id = ?1",
-            params![id, body.text, body.html, body.eml_path, body.attachments.iter().any(|a| !a.is_inline), snippet],
+               has_attachment = ?5, snippet = COALESCE(NULLIF(?6, ''), snippet),
+               authenticated = COALESCE(?7, authenticated) WHERE id = ?1",
+            params![id, body.text, body.html, body.eml_path, body.attachments.iter().any(|a| !a.is_inline), snippet, body.authenticated],
         )?;
         tx.execute("DELETE FROM attachments WHERE message_id = ?1", [id])?;
         for a in &body.attachments {
@@ -250,13 +252,13 @@ fn ingest_one(tx: &Connection, account: AccountId, folder: FolderId, role: Optio
     let thread = find_thread(tx, account, h, date)?;
     tx.prepare_cached(
         "INSERT INTO messages (account_id, folder_id, uid, gmail_msgid, message_id, thread_id, from_name, from_addr, to_addrs, cc_addrs,
-           subject, date, snippet, size, is_read, is_flagged, is_answered, is_draft, has_attachment, list_unsubscribe)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
+           subject, date, snippet, size, is_read, is_flagged, is_answered, is_draft, has_attachment, list_unsubscribe, authenticated)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)",
     )?
     .execute(params![
         account, folder, m.uid, m.gmail_msgid.map(|g| g as i64), h.message_id, thread, h.from.name, h.from.addr,
         serde_json::to_string(&h.to)?, serde_json::to_string(&h.cc)?, h.subject, date, m.snippet, m.size,
-        m.is_read, m.is_flagged, m.is_answered, m.is_draft, !m.attachment_names.is_empty(), h.list_unsubscribe,
+        m.is_read, m.is_flagged, m.is_answered, m.is_draft, !m.attachment_names.is_empty(), h.list_unsubscribe, h.authenticated,
     ])?;
     let id = tx.last_insert_rowid();
     for (i, r) in h.references.iter().chain(&h.message_id).enumerate() {

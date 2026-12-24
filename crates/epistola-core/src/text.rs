@@ -1,6 +1,8 @@
 //! Petits traitements de texte partagés : normalisation, extraits, dates.
 
 use chrono::{DateTime, Datelike, Local, TimeZone};
+use regex::Regex;
+use std::sync::LazyLock;
 
 /// Minuscules sans accents, pour comparer des mots français.
 pub fn fold(s: &str) -> String {
@@ -71,6 +73,51 @@ pub fn snippet(body: &str, max_chars: usize) -> String {
         count += len;
     }
     out
+}
+
+/// Ce qu'un extrait contenait et qui se montre mieux en pastille qu'en adresse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hint {
+    Image,
+    Map,
+    Video,
+    Link,
+}
+
+/// Retire d'un extrait les adresses web et les noms d'images.
+pub fn tidy(snippet: &str) -> (String, Vec<Hint>) {
+    static NOISE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\[(?:image|cid|inline)\s*:[^\]]*(?:\]|$)|[<(\[]*(?:https?://|www\.)[^\s<>\]]+[>)\]]*|\b[\w%.-]+\.(?:png|jpe?g|gif|webp|heic)\b").expect("motif constant")
+    });
+    let mut hints = Vec::new();
+    let text = NOISE.replace_all(snippet, |c: &regex::Captures| {
+        let found = c[0].to_ascii_lowercase();
+        let url = found.trim_start_matches(['<', '(', '[']);
+        let hint = if !(url.starts_with("http") || url.starts_with("www.")) {
+            Hint::Image
+        } else if ["maps.app.goo.gl", "goo.gl/maps", "/maps/", "maps.google.", "/maps?"].iter().any(|m| url.contains(m)) {
+            Hint::Map
+        } else if ["youtube.com", "youtu.be", "youtube-nocookie.com"].iter().any(|m| url.contains(m)) || (url.ends_with('…') && url.contains("www.youtub")) {
+            Hint::Video
+        } else {
+            Hint::Link
+        };
+        if !hints.contains(&hint) {
+            hints.push(hint);
+        }
+        " "
+    });
+    let mut out = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (a, b) in [(" ,", ","), (" .", "."), ("()", ""), ("[]", ""), ("<>", "")] {
+        out = out.replace(a, b);
+    }
+    let out = out.trim_matches([' ', '|', '-', '…']).to_owned();
+    // Un lien ordinaire n'apprend rien quand il reste du texte à lire.
+    if !out.is_empty() {
+        hints.retain(|h| *h != Hint::Link);
+    }
+    let cut = snippet.ends_with('…') && !out.is_empty();
+    (if cut { out + "…" } else { out }, hints)
 }
 
 /// Répare un extrait enregistré avec son encodage (« bo=C3=AEte », « utilis= é »).
@@ -168,6 +215,14 @@ pub fn human_size(bytes: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn previews_hide_addresses() {
+        assert_eq!(tidy("[image: Capture_2026.jpg] https://maps.app.goo.gl/GaVV2r https://www.youtub…"), (String::new(), vec![Hint::Image, Hint::Map, Hint::Video]));
+        assert_eq!(tidy("Voir le site <https://x.test/a?b=c> , merci"), ("Voir le site, merci".into(), vec![]));
+        assert_eq!(tidy("https://x.test/a"), (String::new(), vec![Hint::Link]));
+        assert_eq!(tidy("Photo IMG_12.png et la suite…"), ("Photo et la suite…".into(), vec![Hint::Image]));
+    }
 
     #[test]
     fn stored_encoding_is_repaired() {

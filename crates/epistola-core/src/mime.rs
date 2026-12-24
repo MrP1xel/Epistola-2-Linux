@@ -18,6 +18,8 @@ pub struct Headers {
     pub date: Option<i64>,
     pub list_unsubscribe: Option<String>,
     pub automatic: bool,
+    /// Expéditeur vérifié par le serveur (DMARC ou DKIM). `None` : il n'en dit rien.
+    pub authenticated: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -46,6 +48,44 @@ fn ids(value: &HeaderValue) -> Vec<String> {
     }
 }
 
+/// Lit le verdict du serveur de réception pour le domaine de l'expéditeur.
+fn authenticated(results: &str, domain: &str) -> Option<bool> {
+    // Les commentaires « (2048-bit key; secure) » contiennent des points-virgules.
+    let mut depth = 0;
+    let clean: String = results
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    return false;
+                }
+                _ => {}
+            }
+            depth <= 0
+        })
+        .collect();
+    let domain = domain.to_ascii_lowercase();
+    let aligned = |d: &str| d == domain || d.ends_with(&format!(".{domain}")) || domain.ends_with(&format!(".{d}"));
+    let mut dkim = None;
+    for part in clean.split(';').map(str::trim) {
+        let property = |name: &str| part.split_whitespace().find_map(|t| t.strip_prefix(name)).map(|v| v.trim_matches('"').rsplit('@').next().unwrap_or(v));
+        if let Some(verdict) = part.strip_prefix("dmarc=") {
+            match verdict.split_whitespace().next() {
+                Some("pass") if property("header.from=").is_none_or(aligned) => return Some(true),
+                Some("fail") => return Some(false),
+                _ => {}
+            }
+        } else if part.starts_with("dkim=pass") {
+            let signer = property("header.d=").or_else(|| property("header.i="));
+            dkim = Some(dkim == Some(true) || signer.is_some_and(aligned));
+        }
+    }
+    dkim
+}
+
 fn headers_of(m: &Message) -> Headers {
     let mut references = ids(m.references());
     for id in ids(m.in_reply_to()) {
@@ -54,10 +94,14 @@ fn headers_of(m: &Message) -> Headers {
         }
     }
     let raw = |name: &str| m.header_raw(name).map(|v| v.trim().to_ascii_lowercase());
+    let from = addresses(m.from()).into_iter().next().unwrap_or_default();
+    // Le premier est celui de notre serveur ; les suivants ont pu être écrits par l'expéditeur.
+    let results = m.headers_raw().find(|(name, _)| name.eq_ignore_ascii_case("Authentication-Results")).map(|(_, v)| v);
     Headers {
+        authenticated: results.and_then(|r| authenticated(r, from.domain())),
         message_id: m.message_id().map(str::to_owned),
         references,
-        from: addresses(m.from()).into_iter().next().unwrap_or_default(),
+        from,
         reply_to: addresses(m.reply_to()),
         to: addresses(m.to()),
         cc: addresses(m.cc()),
@@ -224,6 +268,17 @@ pub fn html_text(html: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sender_verdict() {
+        let ok = "mx.test; dkim=pass (2048-bit key; secure) header.d=news.shop.test; dmarc=pass (p=REJECT) header.from=shop.test";
+        assert_eq!(authenticated(ok, "shop.test"), Some(true));
+        assert_eq!(authenticated("mx; dkim=pass header.d=evil.test; dmarc=none", "shop.test"), Some(false));
+        assert_eq!(authenticated("mx; dmarc=fail header.from=shop.test", "shop.test"), Some(false));
+        assert_eq!(authenticated("mx; spf=pass", "shop.test"), None);
+        let h = parse_headers(b"Authentication-Results: mx; dmarc=fail\r\nAuthentication-Results: faux; dmarc=pass\r\nFrom: a@shop.test\r\n\r\n");
+        assert_eq!(h.authenticated, Some(false));
+    }
 
     #[test]
     fn a_truncated_part_is_still_decoded() {

@@ -1,13 +1,14 @@
 //! Fenêtre principale : l'état de navigation vit ici et descend vers les panneaux.
 
 use crate::list::MessageList;
+use crate::logos::Logos;
 use crate::reader::{Options, Reader, message_menu};
 use crate::sidebar::{Sidebar, updated};
 use crate::widgets::*;
 use crate::{APP_ID, account, Paths, compose, dialogs, theme};
 use epistola_core::compose::{Draft, Original, ReplyKind, format_addresses, reply};
 use epistola_core::*;
-use epistola_store::{Action, Counts, ListQuery, MessageDetail, Store, Target, Undo, now};
+use epistola_store::{Action, Counts, ListQuery, MessageDetail, Only, Sort, Store, Target, Undo, now};
 use epistola_sync::{Engine, Secrets, SyncEvent};
 use relm4::adw::{self, prelude::*};
 use relm4::gtk::{self, gio, glib};
@@ -53,6 +54,13 @@ pub enum Msg {
     SelectCategory(Option<Category>),
     Search(String),
     Selected(Vec<MessageId>),
+    /// Mode sélection, avec une case par ligne.
+    Selecting(bool),
+    Sort(Sort),
+    Filter(fn(&mut Only, bool), bool),
+    /// Messages lâchés sur une entrée de la colonne.
+    Dropped(Vec<MessageId>, View),
+    LogoFound,
     Activate,
     Step(isize),
     SelectAll,
@@ -78,6 +86,9 @@ pub enum Msg {
     Send { account: AccountId, draft: Box<Draft>, draft_id: Option<String> },
     UndoSend { pending: i64, account: AccountId, draft: Box<Draft>, draft_id: Option<String> },
     QueueChanged,
+    /// Une fenêtre de rédaction s'est fermée, ou n'a pas pu.
+    ComposeClosed,
+    ComposeStays,
     SyncNow,
     Sync(SyncEvent),
     Refresh,
@@ -108,7 +119,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("↑ ↓ ou J K", "Message suivant ou précédent"), ("Entrée", "Aller au message, ouvrir un brouillon"),
     ("Ctrl+N", "Nouveau message"), ("Ctrl+Q", "Quitter"), ("Ctrl+R", "Répondre"), ("Ctrl+Maj+R", "Répondre à tous"), ("Ctrl+L", "Transférer"),
     ("E ou Ctrl+Maj+A", "Archiver"), ("Suppr", "Corbeille"), ("Maj+Suppr", "Supprimer définitivement"),
-    ("F", "Signaler"), ("U", "Lu / non lu"), ("S", "Rappeler"), ("Ctrl+K ou /", "Rechercher"), ("Ctrl+A", "Tout sélectionner"),
+    ("F", "Signaler"), ("U", "Lu / non lu"), ("S", "Rappeler"), ("M", "Déplacer"), ("L", "Étiqueter"), ("Ctrl+K ou /", "Rechercher"), ("Ctrl+A", "Tout sélectionner"),
     ("Alt+0", "Toutes les boîtes"), ("Alt+1 à Alt+9", "Un compte"), ("F5", "Relever"), ("F9", "Colonne de gauche"),
     ("Ctrl+,", "Réglages"), ("Ctrl+?", "Cette aide"), ("Échap", "Fermer la recherche ou la sélection"),
 ];
@@ -127,6 +138,9 @@ pub struct App {
     category: Option<Category>,
     search: String,
     limit: usize,
+    sort: Sort,
+    only: Only,
+    logos: Rc<Logos>,
     open: Option<MessageId>,
     options: Options,
     body_error: Option<String>,
@@ -136,11 +150,13 @@ pub struct App {
     today: chrono::NaiveDate,
     demo: bool,
     refresh_queued: bool,
+    quitting: bool,
     sender: Sender<Msg>,
 }
 
 pub struct Widgets {
     toasts: adw::ToastOverlay,
+    paned: gtk::Paned,
     split: adw::OverlaySplitView,
     sidebar: Sidebar,
     list: MessageList,
@@ -198,6 +214,8 @@ impl Component for App {
         };
 
         let accounts = init.store.accounts().unwrap_or_default();
+        let sort = setting("sort").and_then(|s| Sort::ALL.iter().find(|x| x.1 == s)).map_or(Sort::default(), |s| s.0);
+        let logos = Logos::new(init.paths.cache.join("logos"), !init.demo && setting("logos").as_deref() != Some("off"), &input);
         let mut app = App {
             store: Rc::new(RefCell::new(init.store)),
             paths: init.paths,
@@ -212,6 +230,9 @@ impl Component for App {
             category: tab,
             search: String::new(),
             limit: PAGE,
+            sort,
+            only: Only::default(),
+            logos,
             open: None,
             options: Options::default(),
             body_error: None,
@@ -219,20 +240,21 @@ impl Component for App {
             today: chrono::Local::now().date_naive(),
             demo: init.demo,
             refresh_queued: false,
+            quitting: false,
             sender: input.clone(),
         };
 
-        let mut widgets = build(&root, &input, list_width);
+        let mut widgets = build(&root, &input, list_width, &app);
         actions(&root, &input);
         keys(&root, &input);
         let store = app.store.clone();
-        let list_root = widgets.list.root.clone();
+        let paned = widgets.paned.clone();
         root.connect_close_request(move |w| {
             let s = store.borrow();
             let (width, height) = w.default_size();
             // Des préférences de fenêtre perdues ne justifient pas d'empêcher la fermeture.
             let _ = s.set_setting("window", &format!("{width}x{height}"));
-            let _ = s.set_setting("list_width", &list_root.width().to_string());
+            let _ = s.set_setting("list_width", &paned.position().to_string());
             // Fenêtre cachée : l'application continue à relever le courrier.
             if s.setting("background").ok().flatten().as_deref() == Some("on") {
                 w.set_visible(false);
@@ -326,6 +348,27 @@ impl App {
                 }
             }
             Msg::Selected(ids) => self.selection(w, &ids)?,
+            Msg::Selecting(on) => {
+                w.list.set_selecting(on);
+                w.list.select(&[]);
+                self.selection(w, &[])?;
+            }
+            Msg::Sort(sort) => {
+                if self.sort != sort {
+                    self.sort = sort;
+                    let name = Sort::ALL.iter().find(|s| s.0 == sort).map_or("newest", |s| s.1);
+                    self.store.borrow().set_setting("sort", name)?;
+                    w.list.set_sort(sort);
+                    self.navigate(w);
+                }
+            }
+            Msg::Filter(set, on) => {
+                set(&mut self.only, on);
+                w.list.set_filter(self.only);
+                self.navigate(w);
+            }
+            Msg::Dropped(ids, view) => self.dropped(w, root, ids, view)?,
+            Msg::LogoFound => self.queue_refresh(),
             Msg::Activate => match self.detail()? {
                 Some(m) if m.folder.role == Some(FolderRole::Drafts) => self.resume_draft(root, &m)?,
                 Some(_) => w.reader.grab(),
@@ -505,11 +548,20 @@ impl App {
                 let app = relm4::main_application();
                 // Chaque message en cours s'enregistre ; un seul refus suffit à rester ouvert.
                 let writing = |x: &gtk::Window| x != root.upcast_ref::<gtk::Window>() && x.is_visible();
-                app.windows().iter().filter(|x| writing(x)).for_each(|x| x.close());
-                if !app.windows().iter().any(writing) {
+                let open: Vec<_> = app.windows().into_iter().filter(writing).collect();
+                if open.is_empty() {
                     app.quit();
+                } else {
+                    self.quitting = true;
+                    open.iter().for_each(|x| x.close());
                 }
             }
+            Msg::ComposeClosed => {
+                if self.quitting {
+                    self.sender.emit(Msg::Quit);
+                }
+            }
+            Msg::ComposeStays => self.quitting = false,
             Msg::Tick => {
                 let today = chrono::Local::now().date_naive();
                 if today != self.today {
@@ -532,7 +584,9 @@ impl App {
             }
             Msg::Escape => {
                 let selected = w.list.selected();
-                if !self.search.is_empty() || w.search.has_focus() {
+                if w.list.is_selecting() {
+                    self.sender.emit(Msg::Selecting(false));
+                } else if !self.search.is_empty() || w.search.has_focus() {
                     w.search.set_text("");
                     w.list.view.grab_focus();
                 } else if selected.len() > 1 {
@@ -614,6 +668,8 @@ impl App {
                 self.refresh(w);
             }
             Msg::SettingsChanged => {
+                self.logos.enabled.set(!self.demo && self.setting("logos", "on") == "on");
+                self.queue_refresh();
                 theme::apply(&self.setting("theme", "system"));
                 self.apply_density(w);
                 self.show_open(w)?;
@@ -670,7 +726,7 @@ impl App {
         let searching = !self.search.is_empty();
         let tab = (self.view == View::Inbox && !searching).then_some(self.category);
         let category = tab.flatten();
-        let query = ListQuery { account: self.account, view: self.view.clone(), category, search: self.search.clone(), limit: self.limit };
+        let query = ListQuery { account: self.account, view: self.view.clone(), category, search: self.search.clone(), limit: self.limit, sort: self.sort, only: self.only };
         let rows = match self.store.borrow().list(&query) {
             Ok(r) => r,
             Err(e) => return tracing::error!("{e}"),
@@ -684,6 +740,8 @@ impl App {
             // Un historique incomplet doit se voir, pas se deviner.
             let absent = if self.view == View::Inbox { self.store.borrow().inbox_absent(self.account).unwrap_or(0) } else { 0 };
             let place = if absent > 0 { format!("{absent} à télécharger · {place}") } else { place };
+            let filter: Vec<&str> = [(self.only.unread, "non lus"), (self.only.attachment, "avec pièce jointe"), (self.only.flagged, "signalés")].iter().filter(|f| f.0).map(|f| f.1).collect();
+            let place = if filter.is_empty() { place } else { format!("filtre : {} · {place}", filter.join(", ")) };
             let subtitle = match self.view {
                 View::Inbox | View::Unread => format!("{unread} message{0} non lu{0} · {place}", if unread > 1 { "s" } else { "" }),
                 _ => place,
@@ -692,11 +750,12 @@ impl App {
         }
         let empty = match (&self.view, searching) {
             _ if self.accounts.is_empty() => "Ajoute un compte pour commencer",
+            _ if self.only.any() => "Aucun message avec ce filtre",
             (_, true) => "Aucun résultat",
             (View::Inbox, _) => "Rien ici, le bureau est propre",
             _ => "Aucun message",
         };
-        w.list.set_rows(rows, &self.accounts, &self.view, self.account.is_none(), empty);
+        w.list.set_rows(rows, &self.accounts, &self.view, self.account.is_none(), self.sort, empty);
         let offline = self.accounts.iter().any(|a| matches!(self.states.get(&a.id), Some(AccountState::Offline(_))));
         w.list.set_banner(offline.then_some("Hors ligne : les actions seront appliquées à la reconnexion"));
         for b in &w.needs_selection {
@@ -715,6 +774,12 @@ impl App {
         w.list.set_bulk(ids.len());
         for b in &w.needs_selection {
             b.set_sensitive(!ids.is_empty());
+        }
+        if w.list.is_selecting() {
+            // Cocher n'ouvre pas le message, et ne le marque donc pas comme lu.
+            self.open = ids.last().copied();
+            w.reader.show_many(ids.len());
+            return Ok(());
         }
         match ids {
             [] => {
@@ -756,7 +821,9 @@ impl App {
                 "never" => None,
                 mode => Some(mode == "auto"),
             };
-            w.reader.show(&m, &thread, self.options, players, self.body_error.as_deref());
+            let spoofed = m.row.authenticated == Some(false) || m.folder.role == Some(FolderRole::Spam);
+            let logo = (!spoofed).then(|| self.logos.get(m.row.from.domain())).flatten();
+            w.reader.show(&m, &thread, self.options, players, logo.as_ref(), self.body_error.as_deref());
         }
         Ok(())
     }
@@ -835,6 +902,10 @@ impl App {
         if !text.is_empty() && !undo.is_empty() {
             self.toast_undo(w, &text, Msg::Undo(undo));
         }
+        if w.list.is_selecting() {
+            self.sender.emit(Msg::Selecting(false));
+            return Ok(());
+        }
         let was_open = self.open.is_some_and(|o| ids.contains(&o));
         if ids.iter().all(|id| w.list.row(*id).is_none()) {
             if was_open {
@@ -845,6 +916,44 @@ impl App {
             }
         } else if was_open {
             self.show_open(w)?;
+        }
+        Ok(())
+    }
+
+    fn dropped(&mut self, w: &mut Widgets, root: &adw::ApplicationWindow, ids: Vec<MessageId>, view: View) -> Outcome {
+        let act = match view {
+            View::Inbox => Act::NotSpam,
+            View::Archive => Act::Archive,
+            View::Trash => Act::Trash,
+            View::Spam => Act::Spam,
+            View::Flagged if ids.iter().any(|id| w.list.row(*id).is_some_and(|r| !r.is_flagged)) => Act::ToggleFlag,
+            View::ToKeep => return self.drop_on_label(w, root, ids, LABEL_KEEP.into()),
+            View::Label(name) => return self.drop_on_label(w, root, ids, name),
+            _ => return Ok(()),
+        };
+        self.act(w, root, ids, act)
+    }
+
+    /// Un dossier du serveur reçoit le message ; une simple étiquette s'y ajoute.
+    fn drop_on_label(&mut self, w: &mut Widgets, root: &adw::ApplicationWindow, ids: Vec<MessageId>, name: String) -> Outcome {
+        let mut by_account: HashMap<AccountId, Vec<MessageId>> = HashMap::new();
+        for id in ids {
+            if let Some(r) = w.list.row(id) {
+                by_account.entry(r.account_id).or_default().push(id);
+            }
+        }
+        for (account, mut ids) in by_account {
+            let gmail = self.accounts.iter().any(|a| a.id == account && a.is_gmail);
+            let folder = self.store.borrow().label_folder(account, &name)?.filter(|_| !gmail);
+            let act = match folder {
+                Some(f) => Act::MoveTo(f.id),
+                None => {
+                    // Lâcher ajoute toujours, sans jamais retirer.
+                    ids.retain(|id| self.store.borrow().message(*id).is_ok_and(|m| !m.labels.contains(&name)));
+                    Act::Label(name.clone())
+                }
+            };
+            self.act(w, root, ids, act)?;
         }
         Ok(())
     }
@@ -1095,7 +1204,7 @@ fn risky(name: &str) -> bool {
 
 // --- Construction de la fenêtre ---------------------------------------------
 
-fn build(root: &adw::ApplicationWindow, s: &Sender<Msg>, list_width: i32) -> Widgets {
+fn build(root: &adw::ApplicationWindow, s: &Sender<Msg>, list_width: i32, app: &App) -> Widgets {
     let bar = gtk::Box::builder().css_classes(["ep-toolbar"]).build();
     let brand = gtk::Box::builder().spacing(10).valign(gtk::Align::Center).margin_end(26).build();
     brand.append(&gtk::Image::builder().icon_name(APP_ID).pixel_size(46).build());
@@ -1114,6 +1223,8 @@ fn build(root: &adw::ApplicationWindow, s: &Sender<Msg>, list_width: i32) -> Wid
             ("Supprimer", "user-trash-symbolic", "Mettre à la corbeille (Suppr)", Msg::Act(Act::Trash), true),
             ("Archiver", "epistola-archive-symbolic", "Archiver (E)", Msg::Act(Act::Archive), true),
             ("Indésirable", "dialog-warning-symbolic", "Classer en Pourriel", Msg::Act(Act::Spam), true),
+            ("Déplacer", "epistola-move-symbolic", "Déplacer vers un dossier (M)", Msg::PickFolder, true),
+            ("Lu / non lu", "epistola-unread-symbolic", "Marquer lu ou non lu (U)", Msg::Act(Act::ToggleRead), true),
         ],
         vec![
             ("Répondre", "mail-reply-sender-symbolic", "Répondre (Ctrl+R)", Msg::Reply(ReplyKind::Sender), true),
@@ -1155,7 +1266,7 @@ fn build(root: &adw::ApplicationWindow, s: &Sender<Msg>, list_width: i32) -> Wid
     bar.append(&gtk::WindowControls::builder().side(gtk::PackType::End).margin_start(12).valign(gtk::Align::Center).build());
 
     let sidebar = Sidebar::new(s);
-    let list = MessageList::new(s);
+    let list = MessageList::new(s, app.logos.clone(), app.sort);
     let reader = Reader::new(s);
     let paned = gtk::Paned::builder().start_child(&list.root).end_child(&reader.root).position(list_width).resize_start_child(false).shrink_start_child(false).shrink_end_child(false).build();
     let split = adw::OverlaySplitView::builder().sidebar(&sidebar.root).content(&paned).min_sidebar_width(308.0).max_sidebar_width(308.0).vexpand(true).build();
@@ -1175,11 +1286,11 @@ fn build(root: &adw::ApplicationWindow, s: &Sender<Msg>, list_width: i32) -> Wid
     toasts.set_child(Some(&content));
     root.set_content(Some(&toasts));
 
-    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1420px").expect("condition constante"));
+    let narrow = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 1620px").expect("condition constante"));
     narrow.add_setter(&search, "width-request", Some(&180.to_value()));
     narrow.add_setter(&name, "visible", Some(&false.to_value()));
     narrow.add_setter(&paned, "position", Some(&440.to_value()));
-    let spare = [tools[7].clone(), tools[9].clone()];
+    let spare = [tools[9].clone(), tools[11].clone(), tools[12].clone()];
     // Un seul point de rupture est actif à la fois : les deux resserrent la barre.
     root.connect_current_breakpoint_notify(move |w| {
         for b in &tools {
@@ -1192,14 +1303,14 @@ fn build(root: &adw::ApplicationWindow, s: &Sender<Msg>, list_width: i32) -> Wid
     small.add_setter(&search, "width-request", Some(&150.to_value()));
     small.add_setter(&name, "visible", Some(&false.to_value()));
     small.add_setter(&paned, "position", Some(&440.to_value()));
-    // Ces deux gestes restent au clavier et dans le panneau de lecture.
-    for b in [&spare[0], &spare[1]] {
+    // Ces gestes restent au clavier et dans le panneau de lecture.
+    for b in &spare {
         small.add_setter(b, "visible", Some(&false.to_value()));
     }
     small.add_setter(&hints, "visible", Some(&false.to_value()));
     root.add_breakpoint(small);
 
-    Widgets { toasts, split, sidebar, list, reader, search, status, needs_selection }
+    Widgets { toasts, paned, split, sidebar, list, reader, search, status, needs_selection }
 }
 
 fn actions(root: &adw::ApplicationWindow, s: &Sender<Msg>) {
@@ -1269,6 +1380,8 @@ fn keys(root: &adw::ApplicationWindow, s: &Sender<Msg>) {
                 Key::f => Msg::Act(Act::ToggleFlag),
                 Key::u => Msg::Act(Act::ToggleRead),
                 Key::s => Msg::PickReminder,
+                Key::m => Msg::PickFolder,
+                Key::l => Msg::PickLabel,
                 Key::slash => Msg::FocusSearch,
                 Key::Escape => Msg::Escape,
                 _ => return glib::Propagation::Proceed,

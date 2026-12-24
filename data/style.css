@@ -57,13 +57,29 @@
 .ep-list { background: @ep_list; }
 .ep-list > row { padding: 0; background: none; border-radius: 0; }
 .ep-day { color: @ep_muted; font-size: 11.5px; font-weight: bold; padding: 12px 26px 6px 26px; }
-.ep-row { padding: 11px 24px 11px 26px; border-bottom: 1px solid @ep_line_soft; }
+.ep-row { padding: 11px 24px 11px 14px; border-bottom: 1px solid @ep_line_soft; }
 .ep-list > row:hover .ep-row { background: @ep_hover_soft; }
 .ep-row .from { font-size: 15px; }
 .ep-row .unread { font-weight: bold; }
 .ep-row .subject { font-weight: 600; font-size: 13.5px; }
 .ep-row .snippet { color: @ep_muted; font-size: 13px; }
 .ep-row .info { color: @ep_muted; font-size: 11.5px; }
+/* Expéditeur, et sa case à cocher */
+.ep-avatar.sender { min-width: 0; min-height: 0; margin: 0; font-size: 13.5px; }
+.ep-list > row:selected .ep-row .ep-avatar.sender label { color: #fff; }
+.ep-check { opacity: 0; background: @ep_list; border-radius: 999px; min-width: 38px; min-height: 38px; padding: 0; }
+.ep-check check { margin: 0 9px; min-width: 18px; min-height: 18px; -gtk-icon-size: 16px; border: 1.5px solid @ep_muted; border-radius: 6px; }
+.ep-check check:checked { background: @ep_wax; border-color: @ep_wax; color: @ep_on_wax; }
+.ep-who:hover .ep-check, .ep-selecting .ep-check { opacity: 1; }
+.ep-row image.flagged { color: @ep_link; }
+.ep-hint { background: @ep_card; border: 1px solid @ep_line; border-radius: 999px; padding: 1px 9px 1px 7px; }
+.ep-row .ep-hint label, .ep-list > row:selected .ep-row .ep-hint label { font-size: 11.5px; color: @ep_text; }
+.ep-row .ep-hint image, .ep-list > row:selected .ep-row .ep-hint image { color: @ep_link; }
+.ep-drag { background: @ep_wax; color: @ep_on_wax; border-radius: 999px; padding: 6px 14px; font-weight: bold; }
+.ep-nav:drop(active) { background: @ep_hover; box-shadow: inset 0 0 0 2px @ep_wax; }
+.ep-icon.active image, .ep-icon:checked image { color: @ep_link; }
+.ep-list-pane menubutton.ep-icon > button { background: none; box-shadow: none; border: none; padding: 0; min-width: 36px; min-height: 36px; border-radius: 10px; }
+.ep-tabs button.waiting { color: @ep_text; }
 /* État d'un colis : reste lisible aussi sur la ligne sélectionnée. */
 .ep-parcel { background: #FFF3D1; border: 1px solid #E6C878; border-radius: 999px; padding: 2px 9px; margin: 2px 0; }
 .ep-row .ep-parcel label, .ep-list > row:selected .ep-row .ep-parcel label { color: #6B4500; font-size: 11.5px; font-weight: bold; }
@@ -99,7 +115,7 @@
 .ep-reader { background: linear-gradient(@ep_reader, @ep_reader_end); }
 .ep-subject { font-size: 30px; }
 .ep-sender { font-size: 16px; font-weight: 600; }
-.ep-reader .ep-avatar { min-width: 50px; min-height: 50px; background: @ep_wax; color: @ep_on_wax; font-size: 17px; }
+.ep-reader .ep-avatar.sender { font-size: 17px; }
 .ep-rule { background: @ep_line; min-height: 1px; }
 .ep-icon { background: none; box-shadow: none; border: none; min-width: 36px; min-height: 36px; padding: 0; border-radius: 10px; }
 .ep-icon image { color: @ep_muted; }
@@ -143,4 +159,16 @@
 .ep-compose .ep-field { border-bottom: 1px solid @ep_line_soft; padding: 2px 18px; }
 .ep-compose .ep-field > label { color: @ep_muted; min-width: 58px; }
 .ep-compose entry { background: none; border: none; box-shadow: none; outline: none; }
-.ep-compose textview, .ep-compose textview text { background: @ep_paper; color: @ep_text; font-size: 15px; }
+.ep-format { background: @ep_card; border-bottom: 1px solid @ep_line; padding: 3px 12px; }
+.ep-format .ep-icon, .ep-format .ep-icon > button { min-width: 32px; min-height: 32px; padding: 0; background: none; box-shadow: none; border: none; }
+.ep-format .ep-icon image { color: @ep_text; -gtk-icon-size: 18px; }
+.ep-format .ep-icon:hover, .ep-format .ep-icon:checked { background: @ep_hover; }
+.ep-format .ep-icon:checked image { color: @ep_link; }
+.ep-format separator { background: @ep_line; margin: 6px 5px; min-width: 1px; }
+.ep-format dropdown > button { background: none; box-shadow: none; border: none; font-weight: normal; min-height: 30px; padding: 0 6px; }
+.ep-format dropdown > button:hover { background: @ep_hover; }
+.ep-image-bar { padding: 2px 8px 4px 8px; }
+.ep-color.outlined { border: 1px solid @ep_line; }
+.ep-list > row:selected .ep-check { background: @ep_wax; }
+.ep-list > row:selected .ep-check check { background: #fff; border-color: #fff; color: #b3302a; }
+.ep-select { padding: 0 8px; font-size: 13px; font-weight: 500; }
