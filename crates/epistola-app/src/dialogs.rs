@@ -617,6 +617,7 @@ fn antivirus_state(antivirus: Antivirus) -> (&'static str, String) {
         Antivirus::Missing => ("ClamAV n'est pas installé", format!("Dans un terminal : {INSTALL}\nIl occupe environ 1,5 Go de mémoire en permanence.")),
         Antivirus::NoDefinitions => ("ClamAV attend ses définitions", "Il les télécharge en quelques minutes après l'installation. Epistola vérifie tout seul.".into()),
         Antivirus::Stopped => ("Le service de ClamAV est arrêté", "Ses définitions sont là, mais il ne tourne pas. Dans un terminal : sudo systemctl start clamav-daemon".into()),
+        Antivirus::Unresponsive => ("ClamAV ne répond pas correctement", "Son service tourne, mais l'analyse échoue. Epistola réessaie tout seul.".into()),
         Antivirus::Starting => ("ClamAV démarre…", "Il charge ses définitions, ce qui peut prendre une minute.".into()),
     }
 }

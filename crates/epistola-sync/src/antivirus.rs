@@ -16,6 +16,8 @@ const DEFINITIONS: &str = "/var/lib/clamav";
 const SERVICE: &str = "clamav-daemon.service";
 /// Au réveil, le démon met jusqu'à une minute à charger ses définitions.
 const PATIENCE: Duration = Duration::from_secs(120);
+/// Délai de relecture des bases par le démon (`SelfCheck`), avec une marge.
+const RELOAD: Duration = Duration::from_secs(65 * 60);
 const DEFAULT_MAX_MB: usize = 25;
 /// Un fichier déjà analysé l'est de nouveau pendant ce délai, quand les définitions changent.
 const RECHECK: i64 = 30 * 86_400;
@@ -44,6 +46,8 @@ pub enum Antivirus {
     NoDefinitions,
     /// Installé, avec ses définitions, mais son service ne tourne pas.
     Stopped,
+    /// Son service tourne, mais ne répond pas comme prévu.
+    Unresponsive,
     /// Le service a répondu à l'appel et charge ses définitions.
     Starting,
     Ready(Definitions),
@@ -77,8 +81,14 @@ impl Clamd {
     }
 
     fn definitions(&self) -> std::io::Result<Definitions> {
-        let answer = self.ask(b"zVERSION\0", None)?;
-        parse_version(&answer).ok_or_else(|| std::io::Error::other(answer))
+        let answer = self.ask(b"zPING\0", None)?;
+        if answer != "PONG" {
+            return Err(std::io::Error::other(answer));
+        }
+        // Debian et Ubuntu refusent VERSION depuis ClamAV 1.5 (« COMMAND UNAVAILABLE ») :
+        // le démon marche pourtant, et ses bases portent la même information.
+        let told = self.ask(b"zVERSION\0", None).ok().and_then(|a| parse_version(&a)).filter(|d| d.date.is_some());
+        Ok(told.or_else(|| read_definitions(Path::new(DEFINITIONS))).unwrap_or(Definitions { version: 1, date: None }))
     }
 
     fn scan(&self, data: &[u8]) -> std::io::Result<Verdict> {
@@ -92,6 +102,32 @@ fn parse_version(answer: &str) -> Option<Definitions> {
     let version = parts.next().and_then(|v| v.parse::<i64>().ok()).unwrap_or(0).max(1);
     let date = parts.next().and_then(|d| chrono::NaiveDateTime::parse_from_str(d.trim(), "%a %b %e %H:%M:%S %Y").ok()).map(|d| d.and_utc().timestamp());
     Some(Definitions { version, date })
+}
+
+/// Version et date lues dans l'en-tête de la base quotidienne.
+fn read_definitions(dir: &Path) -> Option<Definitions> {
+    let mut found = ["daily.cld", "daily.cvd"].iter().filter_map(|n| read_header(&dir.join(n))).max_by_key(|(d, _)| d.version)?;
+    // Le démon ne relit ses bases que toutes les heures : d'ici là, ses verdicts valent
+    // ceux de la version précédente et seront refaits ensuite.
+    if found.1.elapsed().is_ok_and(|e| e < RELOAD) {
+        found.0.version -= 1;
+    }
+    Some(found.0)
+}
+
+fn read_header(path: &Path) -> Option<(Definitions, std::time::SystemTime)> {
+    let file = std::fs::File::open(path).ok()?;
+    let changed = file.metadata().ok()?.modified().ok()?;
+    let mut head = Vec::new();
+    file.take(512).read_to_end(&mut head).ok()?;
+    Some((parse_header(&String::from_utf8_lossy(&head))?, changed))
+}
+
+/// « ClamAV-VDB:24 Dec 2026 08-26 +0000:27500:… »
+fn parse_header(head: &str) -> Option<Definitions> {
+    let mut parts = head.strip_prefix("ClamAV-VDB:")?.split(':');
+    let date = chrono::DateTime::parse_from_str(parts.next()?.trim(), "%d %b %Y %H-%M %z").ok().map(|d| d.timestamp());
+    Some(Definitions { version: parts.next()?.parse().ok()?, date })
 }
 
 fn parse_verdict(answer: &str) -> std::result::Result<Verdict, String> {
@@ -150,7 +186,11 @@ fn session(store: &Store, starting: impl FnOnce()) -> std::result::Result<Sessio
     starting();
     let definitions = clamd.definitions().map_err(|e| {
         tracing::warn!("ClamAV ne répond pas : {e}");
-        Antivirus::Stopped
+        match e.kind() {
+            // Socket laissée par un service qui ne tourne plus.
+            std::io::ErrorKind::ConnectionRefused | std::io::ErrorKind::NotFound => Antivirus::Stopped,
+            _ => Antivirus::Unresponsive,
+        }
     })?;
     let max = store.setting("scan_max").ok().flatten().and_then(|m| m.parse().ok()).unwrap_or(DEFAULT_MAX_MB) << 20;
     Ok(Session { clamd, definitions, max })
@@ -254,7 +294,7 @@ fn work(store: &Store, emit: &impl Fn(SyncEvent), rx: &Receiver<()>) {
             tracing::warn!("analyse interrompue : {e}");
             if matches!(e, Error::Io(_)) {
                 ready = false;
-                emit(SyncEvent::Antivirus(Antivirus::Stopped));
+                emit(SyncEvent::Antivirus(Antivirus::Unresponsive));
             }
         }
         // Actif, ses définitions changent peu ; sinon il peut démarrer d'un instant à l'autre.
@@ -317,6 +357,18 @@ mod tests {
         std::fs::write(dir.path().join("daily.cld"), "").unwrap();
         assert!(has_definitions(dir.path()));
         assert!(has_definitions(&dir.path().join("absent")));
+    }
+
+    #[test]
+    fn definitions_are_read_from_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(read_definitions(dir.path()).is_none());
+        let path = dir.path().join("daily.cld");
+        std::fs::write(&path, "ClamAV-VDB:24 Dec 2026 08-26 +0000:27500:355104:90:X:X:svc:1798100771").unwrap();
+        assert_eq!(read_definitions(dir.path()).unwrap().version, 27499);
+        let old = std::time::SystemTime::now() - Duration::from_secs(2 * 3600);
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
+        assert_eq!(read_definitions(dir.path()).unwrap(), Definitions { version: 27500, date: Some(1_798_100_760) });
     }
 
     #[test]

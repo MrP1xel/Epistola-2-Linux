@@ -26,7 +26,7 @@ fn start(dir: &Path) -> Daemon {
     std::fs::write(db.join("test.hsb"), format!("{}:{}:Test.Eicar:73\n", danger::sha256(eicar().as_bytes()), eicar().len())).unwrap();
     let conf = dir.join("clamd.conf");
     let socket = dir.join("clamd.sock");
-    std::fs::write(&conf, format!("LocalSocket {}\nForeground yes\nDatabaseDirectory {}\nStreamMaxLength 1M\n", socket.display(), db.display())).unwrap();
+    std::fs::write(&conf, format!("LocalSocket {}\nForeground yes\nDatabaseDirectory {}\nStreamMaxLength 1M\nEnableVersionCommand no\nEnableReloadCommand no\nEnableStatsCommand no\nEnableShutdownCommand no\n", socket.display(), db.display())).unwrap();
     let child = Command::new("/usr/sbin/clamd").arg("-c").arg(&conf).stdout(std::process::Stdio::null()).spawn().unwrap();
     let started = Instant::now();
     while std::os::unix::net::UnixStream::connect(&socket).is_err() {
