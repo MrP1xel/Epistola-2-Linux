@@ -46,6 +46,12 @@ pub fn choose(parent: &impl IsA<gtk::Widget>, title: &str, items: Vec<(String, M
         }
         d.close();
     });
+    let d = dialog.downgrade();
+    search.connect_stop_search(move |_| {
+        d.upgrade().iter().for_each(|d| {
+            d.close();
+        });
+    });
     let (s, d, l) = (sender.clone(), dialog.clone(), list.clone());
     search.connect_activate(move |e| {
         let text = e.text().trim().to_owned();
@@ -511,6 +517,20 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, page_name: Op
     logos.set_subtitle("Les afficher contacte le site de l'expéditeur");
     mail.add(&logos);
     page.add(&mail);
+    let more = adw::PreferencesGroup::builder().title("Epistola").build();
+    for (title, icon, msg) in [("Aide", "epistola-help-symbolic", Msg::Help), ("Raccourcis clavier", "input-keyboard-symbolic", Msg::Shortcuts), ("À propos et nouveautés", "help-about-symbolic", Msg::About)] {
+        let row = adw::ActionRow::builder().title(title).activatable(true).build();
+        row.add_prefix(&gtk::Image::from_icon_name(icon));
+        let (s, d) = (sender.clone(), dialog.downgrade());
+        row.connect_activated(move |_| {
+            d.upgrade().iter().for_each(|d| {
+                d.close();
+            });
+            s.emit(msg.clone());
+        });
+        more.add(&row);
+    }
+    page.add(&more);
     dialog.add(&page);
     dialog.add(&crate::account::signatures_page(&dialog, store));
 

@@ -1,2 +1,2 @@
-- `epistola-avatar-*` et `epistola-bookmark` : Material Design Icons, par Pictogrammers (https://pictogrammers.com), licence Apache 2.0.
+- `epistola-avatar-*`, `epistola-bookmark`, `epistola-help`, `epistola-github` et `epistola-twitter` : Material Design Icons, par Pictogrammers (https://pictogrammers.com), licence Apache 2.0.
 - Icône de l'application et images de `data/avatars` : Epistola, licence du projet.

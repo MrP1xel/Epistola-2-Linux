@@ -9,6 +9,7 @@ mod editor;
 mod files;
 mod finder;
 mod folders;
+mod help;
 mod later;
 mod list;
 mod logos;

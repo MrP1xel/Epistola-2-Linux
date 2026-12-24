@@ -7,7 +7,7 @@ use crate::sidebar::{Sidebar, updated};
 use crate::widgets::*;
 use crate::folders::{self, Change};
 use crate::later::{self, Later};
-use crate::{APP_ID, Paths, account, compose, dialogs, files, finder, theme};
+use crate::{APP_ID, Paths, account, compose, dialogs, files, finder, help, theme};
 use epistola_core::compose::{Draft, Original, ReplyKind, format_addresses, reply};
 use epistola_core::unsubscribe::{ONE_CLICK, Way};
 use epistola_core::*;
@@ -143,6 +143,8 @@ pub enum Msg {
     SendChecked { account: AccountId, draft: Box<Draft>, draft_id: Option<String>, at: Option<i64>, threats: Vec<(String, String)> },
     ComposeAgain { account: AccountId, draft: Box<Draft>, draft_id: Option<String> },
     Shortcuts,
+    Help,
+    About,
     Quit,
     AddAccount,
     RemoveAccount(AccountId),
@@ -162,7 +164,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("E ou Ctrl+Maj+A", "Archiver"), ("Suppr", "Corbeille"), ("Maj+Suppr", "Supprimer définitivement"),
     ("F", "Signaler"), ("U", "Lu / non lu"), ("S", "Rappeler"), ("M", "Déplacer"), ("L", "Étiqueter"), ("Ctrl+K ou /", "Rechercher"), ("Ctrl+A", "Tout sélectionner"),
     ("Alt+0", "Toutes les boîtes"), ("Alt+1 à Alt+9", "Un compte"), ("F5", "Relever"), ("F9", "Colonne de gauche"),
-    ("Ctrl+,", "Réglages"), ("Ctrl+?", "Cette aide"), ("Échap", "Fermer la recherche ou la sélection"),
+    ("Ctrl+,", "Réglages"), ("F1", "Aide"), ("Ctrl+?", "Raccourcis clavier"), ("Échap", "Fermer la recherche ou la sélection"),
 ];
 
 pub struct App {
@@ -901,6 +903,8 @@ impl App {
                 self.refresh(w);
             }
             Msg::Shortcuts => dialogs::shortcuts(root),
+            Msg::Help => help::open(relm4::main_application().upcast_ref(), &self.sender),
+            Msg::About => help::about(root, &self.sender),
             Msg::AddAccount => dialogs::add_account(root, &self.store, &self.secrets, &self.sender),
             Msg::RemoveAccount(id) => {
                 let account = self.store.borrow().account(id)?;
@@ -1690,7 +1694,7 @@ fn build(root: &adw::ApplicationWindow, s: &Sender<Msg>, list_width: i32, app: &
     let status = ellipsis("", &[]);
     status.set_hexpand(true);
     status_bar.append(&status);
-    let hints = ellipsis("Ctrl+N Nouveau · Ctrl+R Répondre · Suppr · E Archiver · Ctrl+? Raccourcis", &[]);
+    let hints = ellipsis("Ctrl+N Nouveau · Ctrl+R Répondre · Suppr · E Archiver · F1 Aide", &[]);
     status_bar.append(&hints);
 
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1755,12 +1759,21 @@ fn actions(root: &adw::ApplicationWindow, s: &Sender<Msg>) {
         ("sidebar", Msg::ToggleSidebar, &["F9"]),
         ("preferences", Msg::Preferences, &["<Ctrl>comma"]),
         ("shortcuts", Msg::Shortcuts, &["<Ctrl>question"]),
+        ("help", Msg::Help, &["F1"]),
+        ("about", Msg::About, &[]),
         ("quit", Msg::Quit, &["<Ctrl>q"]),
     ];
     for (name, msg, accels) in list {
         let a = gio::SimpleAction::new(name, None);
-        let s = s.clone();
-        a.connect_activate(move |_, _| s.emit(msg.clone()));
+        let (s, window) = (s.clone(), root.downgrade());
+        a.connect_activate(move |_, _| {
+            // Une fenêtre ouverte depuis un menu rendrait ensuite le clavier à ce menu, déjà fermé.
+            let focus = window.upgrade().and_then(|w| gtk::prelude::GtkWindowExt::focus(&w));
+            if let Some(owner) = focus.and_then(|f| f.ancestor(gtk::Popover::static_type())).and_then(|p| p.parent()) {
+                owner.grab_focus();
+            }
+            s.emit(msg.clone());
+        });
         root.add_action(&a);
         app.set_accels_for_action(&format!("win.{name}"), accels);
     }

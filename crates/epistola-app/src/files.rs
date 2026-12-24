@@ -53,6 +53,16 @@ fn picture(data: &[u8], height: i32) -> Option<gtk::Picture> {
     Some(gtk::Picture::builder().paintable(&texture).content_fit(gtk::ContentFit::ScaleDown).can_shrink(true).height_request(height).halign(gtk::Align::Start).build())
 }
 
+/// Capture d'écran de l'aide : prise à l'échelle 2, montrée à sa taille réelle si la place le permet.
+pub fn illustration(data: &[u8]) -> Option<gtk::Picture> {
+    let texture = texture(data, 4000)?;
+    let p = gtk::Picture::builder().paintable(&texture).content_fit(gtk::ContentFit::ScaleDown).can_shrink(true).halign(gtk::Align::Start).css_classes(["ep-shot"]).build();
+    let (w, h) = (texture.width() / 2, texture.height() / 2);
+    let shown = w.min(708);
+    p.set_size_request(shown, h * shown / w);
+    Some(p)
+}
+
 pub fn thumbnail(data: &[u8]) -> Option<gtk::Picture> {
     picture(data, 150)
 }

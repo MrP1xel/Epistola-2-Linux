@@ -86,5 +86,40 @@
     <file>avatars/nuit.png</file>
     <file>avatars/renard.png</file>
     <file>avatars/ville.png</file>
+    <file>icons/scalable/actions/epistola-help-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-github-symbolic.svg</file>
+    <file>icons/scalable/actions/epistola-twitter-symbolic.svg</file>
+    <file>aide/accueil.webp</file>
+    <file>aide/ajouter.webp</file>
+    <file>aide/annuler.webp</file>
+    <file>aide/classer.webp</file>
+    <file>aide/colis.webp</file>
+    <file>aide/colonne.webp</file>
+    <file>aide/compte.webp</file>
+    <file>aide/couleur.webp</file>
+    <file>aide/deplacer.webp</file>
+    <file>aide/dossiers.webp</file>
+    <file>aide/etiqueter.webp</file>
+    <file>aide/favoris.webp</file>
+    <file>aide/filtres.webp</file>
+    <file>aide/lecture.webp</file>
+    <file>aide/menace.webp</file>
+    <file>aide/menu-dossier.webp</file>
+    <file>aide/menu.webp</file>
+    <file>aide/pdf.webp</file>
+    <file>aide/photos.webp</file>
+    <file>aide/programmer.webp</file>
+    <file>aide/programmes.webp</file>
+    <file>aide/promo.webp</file>
+    <file>aide/rappel.webp</file>
+    <file>aide/recherche.webp</file>
+    <file>aide/redaction.webp</file>
+    <file>aide/reglages.webp</file>
+    <file>aide/reglages2.webp</file>
+    <file>aide/securite.webp</file>
+    <file>aide/selection.webp</file>
+    <file>aide/signatures.webp</file>
+    <file>aide/sombre.webp</file>
+    <file>aide/tri.webp</file>
   </gresource>
 </gresources>

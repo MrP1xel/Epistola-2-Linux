@@ -8,6 +8,8 @@ Plusieurs comptes IMAP dans une seule boîte, tri automatique expliqué, lecture
 
 Les captures montrent des messages inventés (`epistola --demo`).
 
+Le [guide illustré](docs/aide.md) décrit chaque fonction. Les nouveautés sont dans le [changelog](CHANGELOG.md).
+
 ## Installer
 
 Il faut Rust 1.93 ou plus récent, et les bibliothèques GTK 4.14, Libadwaita 1.5 et WebKitGTK 6.0.
@@ -61,6 +63,7 @@ Le courrier est dans `~/.local/share/epistola2` et `~/.cache/epistola2`.
 - Signatures : une globale ou une par compte, mise d'office dans le message, et changeable dans la fenêtre de rédaction
 - Clic droit sur un compte : nom, couleur, image ou icône, signature et favoris. La vue « Toutes » montre quelle boîte a reçu chaque message.
 - Raccourcis clavier : `Ctrl+?` donne la liste
+- Aide illustrée dans l'application : `F1`
 
 ## Pas encore fait
 

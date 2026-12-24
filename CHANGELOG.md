@@ -1,0 +1,75 @@
+# Changelog
+
+## 2.0.0-alpha.14 · 24 décembre 2026
+
+- Aide illustrée dans l'application (touche `F1`), avec une recherche
+- Page « À propos » avec la version et les nouveautés
+- Le bouton « ⋮ » d'un long message n'est plus recouvert par la barre de défilement
+- La touche Échap ferme les fenêtres « Déplacer » et « Étiqueter »
+- Les raccourcis clavier répondent encore après une fenêtre ouverte depuis un menu
+- La suggestion d'adresse ne reste plus affichée devant l'objet
+
+## 2.0.0-alpha.13 · 24 décembre 2026
+
+- ClamAV 1.5 n'est plus pris pour un service arrêté
+
+## 2.0.0-alpha.12 · 24 décembre 2026
+
+- L'état de l'antivirus se met à jour tout seul, avec un bouton pour le démarrer
+
+## 2.0.0-alpha.11 · 24 décembre 2026
+
+- Antivirus local avec ClamAV : analyse à la réception, à l'ouverture et à l'envoi, quarantaine et boîte « Menaces »
+- Avertissement pour les pièces jointes dangereuses, même sans antivirus
+
+## 2.0.0-alpha.10 · 24 décembre 2026
+
+- Images jointes WebP, BMP et TIFF affichées, photos remises à l'endroit
+- Un message mis en forme prend toute sa hauteur
+
+## 2.0.0-alpha.9 · 24 décembre 2026
+
+- Filtres de recherche et recherches enregistrées
+- Correction du classement, avec sa raison
+- Désinscription, envoi programmé, gestion des dossiers
+- Aperçu des pièces jointes et « Tout enregistrer »
+
+## 2.0.0-alpha.8 · 24 décembre 2026
+
+- Rédaction mise en forme, avec images dans le texte
+- Sélection multiple, déplacement et glisser-déposer
+- Tri et filtres de la liste, logos des expéditeurs
+
+## 2.0.0-alpha.7 · 24 décembre 2026
+
+- Fenêtre de rédaction à part et signatures
+- Nom, couleur, image et favoris de chaque compte
+- Nouvelle icône
+
+## 2.0.0-alpha.6 · 24 décembre 2026
+
+- Suivi des colis dans la liste
+- Notification des nouveaux mails et badge sur l'icône
+
+## 2.0.0-alpha.5 · 24 décembre 2026
+
+- Ajout des comptes déjà configurés dans le bureau
+
+## 2.0.0-alpha.4 · 24 décembre 2026
+
+- La réception s'ouvre sur tous les messages
+
+## 2.0.0-alpha.3 · 24 décembre 2026
+
+- Les messages omis par le serveur sont redemandés
+- Onglet « Tout »
+
+## 2.0.0-alpha.2 · 24 décembre 2026
+
+- Un message illisible ne bloque plus la synchronisation
+- Archives et « Tous les messages »
+- Vidéos YouTube et cartes Google Maps sous le message
+
+## 2.0.0-alpha.1 · 24 décembre 2026
+
+- Première version : plusieurs comptes, lecture hors ligne, classement automatique, recherche et envoi

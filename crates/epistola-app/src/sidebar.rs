@@ -86,6 +86,13 @@ impl Sidebar {
         settings.set_child(Some(&content));
         on_click(&settings, sender, || Msg::Preferences);
         foot.append(&settings);
+        let menu = gtk::gio::Menu::new();
+        for (text, action) in [("Aide", "win.help"), ("Raccourcis clavier", "win.shortcuts"), ("À propos d'Epistola", "win.about")] {
+            menu.append(Some(text), Some(action));
+        }
+        let help = gtk::MenuButton::builder().icon_name("epistola-help-symbolic").menu_model(&menu).direction(gtk::ArrowType::Up).valign(gtk::Align::Center).css_classes(["ep-icon"]).tooltip_text("Aide et à propos").build();
+        help.update_property(&[gtk::accessible::Property::Label("Aide et à propos")]);
+        foot.append(&help);
         root.append(&foot);
 
         Self {

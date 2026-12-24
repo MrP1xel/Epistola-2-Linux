@@ -54,12 +54,12 @@ impl Reader {
         let many = gtk::Label::builder().css_classes(["serif", "ep-list-title"]).build();
         root.add_named(&many, Some("many"));
 
-        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(22).margin_start(40).margin_end(40).margin_bottom(26).build();
+        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(22).margin_start(40).margin_bottom(26).build();
         let head = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let middle = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(20).build();
         let media = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(14).margin_top(16).visible(false).build();
         let tail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).margin_top(16).build();
-        let reply_bar = gtk::Box::builder().css_classes(["ep-quickreply"]).spacing(8).valign(gtk::Align::End).vexpand(false).margin_top(18).build();
+        let reply_bar = gtk::Box::builder().css_classes(["ep-quickreply"]).spacing(8).valign(gtk::Align::End).vexpand(false).margin_top(18).margin_end(40).build();
         let reply = gtk::Entry::builder().hexpand(true).build();
         let send = gtk::Button::builder().label("Envoyer").css_classes(["ep-send"]).build();
         let (s, r) = (sender.clone(), reply.clone());
@@ -75,7 +75,8 @@ impl Reader {
         reply_bar.append(&icon_button("view-more-horizontal-symbolic", "Continuer dans la fenêtre de rédaction", sender, || Msg::ExpandReply));
         reply_bar.append(&send);
         // Tout défile ensemble ; seule la réponse rapide reste en place.
-        let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // La barre de défilement occupe la marge : elle ne recouvre aucun bouton.
+        let page = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_end(40).build();
         for w in [&head, &middle, &tail, &media] {
             page.append(w);
         }

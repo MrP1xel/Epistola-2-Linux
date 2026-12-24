@@ -256,6 +256,7 @@ fn build(c: &Rc<Compose>) {
         match key {
             gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter if ctrl => c.with_text(|c| c.send(None)),
             gtk::gdk::Key::w if ctrl => c.window.close(),
+            gtk::gdk::Key::F1 => c.sender.emit(Msg::Help),
             // L'éditeur garderait ce raccourci pour lui.
             gtk::gdk::Key::q if ctrl => c.sender.emit(Msg::Quit),
             _ => return glib::Propagation::Proceed,
@@ -505,6 +506,7 @@ fn completion(entry: &gtk::Entry, store: &Shared) {
             a(&t);
         }
     });
+    let left = popover.downgrade();
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(move |_, key, _, _| {
@@ -531,4 +533,10 @@ fn completion(entry: &gtk::Entry, store: &Shared) {
         glib::Propagation::Stop
     });
     entry.add_controller(keys);
+    // Sans quoi la suggestion resterait devant l'objet.
+    let focus = gtk::EventControllerFocus::new();
+    focus.connect_leave(move |_| {
+        left.upgrade().iter().for_each(|p| p.popdown());
+    });
+    entry.add_controller(focus);
 }
