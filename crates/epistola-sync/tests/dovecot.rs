@@ -456,6 +456,72 @@ fn one_unreadable_message_does_not_hide_the_others() {
     assert_eq!((inbox.total_count, inbox.server_count), (299, Some(300)));
 }
 
+/// Serveur minimal qui, comme certains Exchange, coupe court sur un message qu'il
+/// ne sait pas convertir : les suivants manquent, et seule la ligne finale dit NO.
+fn abrupt_server(total: u32, hard: u32, hopeless: u32) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in listener.incoming() {
+            std::thread::spawn(move || {
+                let mut w = s.unwrap();
+                let mut r = BufReader::new(w.try_clone().unwrap());
+                w.write_all(b"* OK pret\r\n").unwrap();
+                loop {
+                    let mut l = String::new();
+                    if r.read_line(&mut l).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let (tag, command) = l.trim_end().split_once(' ').unwrap();
+                    let mut out = String::new();
+                    let mut end = "OK fait";
+                    if command.starts_with("CAPABILITY") {
+                        out += "* CAPABILITY IMAP4rev1\r\n";
+                    } else if command.starts_with("LIST") {
+                        out += "* LIST () \"/\" INBOX\r\n";
+                    } else if command.starts_with("SELECT") {
+                        out += &format!("* {total} EXISTS\r\n* OK [UIDVALIDITY 1] ok\r\n* OK [UIDNEXT {}] ok\r\n", total + 1);
+                    } else if command.starts_with("UID SEARCH") {
+                        // Liste tronquée.
+                        out += &format!("* SEARCH {}\r\n", (total / 2..=total).map(|u| u.to_string()).collect::<Vec<_>>().join(" "));
+                        end = "NO trop long";
+                    } else if let Some(rest) = command.strip_prefix("UID FETCH ") {
+                        let (set, query) = rest.split_once(' ').unwrap();
+                        let wanted = |u: u32| {
+                            set.split(',').any(|p| {
+                                let (a, b) = p.split_once(':').unwrap_or((p, p));
+                                (a.parse().unwrap()..=b.parse().unwrap_or(u32::MAX)).contains(&u)
+                            })
+                        };
+                        for u in (1..=total).filter(|u| wanted(*u)) {
+                            if query == "(UID)" {
+                                out += &format!("* {u} FETCH (UID {u})\r\n");
+                                continue;
+                            }
+                            if u == hopeless || (u == hard && query.contains("BODYSTRUCTURE")) {
+                                end = "NO conversion impossible";
+                                break;
+                            }
+                            let head = mail(u, &format!("Message {u}"), "", "");
+                            out += &format!("* {u} FETCH (UID {u} FLAGS (\\Seen) BODY[HEADER] {{{}}}\r\n{head})\r\n", head.len());
+                        }
+                    }
+                    w.write_all(format!("{out}{tag} {end}\r\n").as_bytes()).unwrap();
+                }
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn messages_silently_left_out_are_asked_again() {
+    let c = Client::new(abrupt_server(700, 350, 120), 1, "secret");
+    c.wait_state(connected);
+    let missing: Vec<u32> = (1..=700).filter(|n| c.find(View::Inbox, &format!("Message {n}")).is_none()).collect();
+    assert_eq!(missing, [120], "seul le message que le serveur ne sait pas donner manque");
+}
+
 #[test]
 fn unencrypted_remote_servers_are_refused() {
     let mut s = Store::open_in_memory().unwrap();

@@ -197,6 +197,12 @@ fn expr_sql(e: &Expr, args: &mut Vec<Value>) -> String {
     }
 }
 
+/// Dossiers qu'Exchange expose en IMAP alors qu'ils ne contiennent pas de courrier.
+fn not_mail(name: &str) -> bool {
+    let first = text::fold(name.split(" / ").next().unwrap_or(name));
+    ["calendrier", "calendar", "contacts", "taches", "tasks", "notes", "journal", "boite d'envoi", "outbox"].contains(&first.replace('\u{2019}', "'").as_str())
+}
+
 fn mentions_folder(e: &Expr) -> bool {
     match e {
         Expr::In(_) => true,
@@ -282,6 +288,13 @@ impl Store {
         Ok(self.db.prepare_cached(&sql)?.query_row(params_from_iter(args), |r| r.get(0))?)
     }
 
+    /// Messages de la réception présents sur le serveur mais pas encore ici.
+    pub fn inbox_absent(&self, account: Option<AccountId>) -> Result<i64> {
+        Ok(self.db.prepare_cached(
+            "SELECT COALESCE(SUM(MAX(server_count - total_count, 0)), 0) FROM folders WHERE role = 'inbox' AND (?1 IS NULL OR account_id = ?1)",
+        )?.query_row([account], |r| r.get(0))?)
+    }
+
     /// Compteurs de la colonne de gauche. Non lus pour les flux, total pour les piles à vider.
     pub fn counts(&self, account: Option<AccountId>) -> Result<Counts> {
         let mut out = Counts::default();
@@ -313,7 +326,9 @@ impl Store {
         for l in st.query_map([account], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
             let (name, color) = l?;
             let n = self.count(account, &View::Label(name.clone()), false)?;
-            out.labels.push((name, color, n));
+            if n > 0 || !not_mail(&name) {
+                out.labels.push((name, color, n));
+            }
         }
         Ok(out)
     }

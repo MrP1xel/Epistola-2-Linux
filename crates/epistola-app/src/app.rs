@@ -49,7 +49,8 @@ pub enum Msg {
     /// Rang dans le sélecteur, 0 pour toutes les boîtes.
     AccountNumber(usize),
     SelectView(View),
-    SelectCategory(Category),
+    /// `None` : toute la réception, sans tri.
+    SelectCategory(Option<Category>),
     Search(String),
     Selected(Vec<MessageId>),
     Activate,
@@ -117,7 +118,7 @@ pub struct App {
     counts: Counts,
     account: Option<AccountId>,
     view: View,
-    category: Category,
+    category: Option<Category>,
     search: String,
     limit: usize,
     open: Option<MessageId>,
@@ -163,6 +164,10 @@ impl Component for App {
             root.set_default_size(w, h);
         }
         let account = setting("account").and_then(|a| a.parse().ok());
+        let tab = match setting("tab").as_deref() {
+            Some("all") => None,
+            saved => Some(saved.and_then(Category::parse).unwrap_or(Category::Primary)),
+        };
         let list_width = setting("list_width").and_then(|w| w.parse().ok()).unwrap_or(504);
 
         let engine = if init.demo {
@@ -195,7 +200,7 @@ impl Component for App {
             accounts,
             counts: Counts::default(),
             view: View::Inbox,
-            category: Category::Primary,
+            category: tab,
             search: String::new(),
             limit: PAGE,
             open: None,
@@ -281,6 +286,7 @@ impl App {
             Msg::SelectCategory(c) => {
                 if self.category != c {
                     self.category = c;
+                    self.store.borrow().set_setting("tab", c.map_or("all", Category::as_str))?;
                     self.navigate(w);
                 }
             }
@@ -398,7 +404,7 @@ impl App {
                 if w.list.row(id).is_none() {
                     self.account = None;
                     self.view = View::Inbox;
-                    self.category = m.row.category.unwrap_or(Category::Primary);
+                    self.category = self.category.and(Some(m.row.category.unwrap_or(Category::Primary)));
                     w.search.set_text("");
                     self.search.clear();
                     self.navigate(w);
@@ -600,7 +606,8 @@ impl App {
 
     fn refresh_list(&mut self, w: &mut Widgets) {
         let searching = !self.search.is_empty();
-        let category = (self.view == View::Inbox && !searching).then_some(self.category);
+        let tab = (self.view == View::Inbox && !searching).then_some(self.category);
+        let category = tab.flatten();
         let query = ListQuery { account: self.account, view: self.view.clone(), category, search: self.search.clone(), limit: self.limit };
         let rows = match self.store.borrow().list(&query) {
             Ok(r) => r,
@@ -612,11 +619,14 @@ impl App {
             w.list.set_header("Recherche", &format!("{n} résultat{} dans les messages téléchargés · {place}", if rows.len() > 1 { "s" } else { "" }), None);
         } else {
             let unread = self.counts.views.get(&self.view).copied().unwrap_or(0);
+            // Un historique incomplet doit se voir, pas se deviner.
+            let absent = if self.view == View::Inbox { self.store.borrow().inbox_absent(self.account).unwrap_or(0) } else { 0 };
+            let place = if absent > 0 { format!("{absent} à télécharger · {place}") } else { place };
             let subtitle = match self.view {
                 View::Inbox | View::Unread => format!("{unread} message{0} non lu{0} · {place}", if unread > 1 { "s" } else { "" }),
                 _ => place,
             };
-            w.list.set_header(&self.view.title(), &subtitle, category);
+            w.list.set_header(&self.view.title(), &subtitle, tab);
         }
         let empty = match (&self.view, searching) {
             _ if self.accounts.is_empty() => "Ajoute un compte pour commencer",

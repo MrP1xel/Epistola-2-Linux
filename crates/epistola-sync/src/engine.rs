@@ -7,7 +7,7 @@ use crate::secrets::Secrets;
 use crate::smtp::{self, Outcome};
 use crate::{Error, Result};
 use epistola_core::*;
-use epistola_store::{BodyUpdate, PendingAction, PendingKind, Store, now};
+use epistola_store::{BodyUpdate, NewMessage, PendingAction, PendingKind, Store, now};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -427,8 +427,9 @@ impl Worker {
         if !unchanged {
             // Comparer les listes d'UID rend la synchro initiale, l'incrémentale et
             // la reprise après coupure identiques.
-            let present = if mailbox.exists == 0 { Vec::new() } else { c.search("ALL").await? };
-            if self.store.remove_missing(folder.id, &present)? {
+            let present = c.all_uids(mailbox.exists).await?;
+            // Sur une liste incomplète, une absence ne prouve pas une suppression.
+            if present.len() >= mailbox.exists as usize && self.store.remove_missing(folder.id, &present)? {
                 (self.emit)(SyncEvent::Changed);
             }
             let missing: Vec<u32> =
@@ -441,25 +442,16 @@ impl Worker {
                 }
                 let batch = &missing[next..missing.len().min(next + self.batch)];
                 self.reading = Some(Reading::Headers(folder.id, batch.to_vec()));
-                match c.headers(folder.id, batch, next < PREVIEWS, self.safe_fetch, &labels).await {
-                    Ok(messages) => {
-                        self.read_done();
-                        arrived.extend(self.store.ingest(self.account.id, folder.id, &messages)?);
-                        next += batch.len();
-                        self.batch = (self.batch * 4).min(BATCH);
-                        (self.emit)(SyncEvent::Changed);
-                    }
-                    // La session reste bonne : même recherche du fautif, sans se reconnecter.
-                    Err(Error::Refused(e)) => {
-                        tracing::warn!("lecture refusée dans le dossier {} : {e}", folder.id);
-                        self.read_done();
-                        self.shrink(folder.id, batch);
-                        if batch.len() == 1 {
-                            next += 1;
-                        }
-                    }
-                    Err(e) => return Err(e),
+                let messages = c.headers(folder.id, batch, next < PREVIEWS, self.safe_fetch, &labels).await?;
+                self.read_done();
+                arrived.extend(self.store.ingest(self.account.id, folder.id, &messages)?);
+                (self.emit)(SyncEvent::Changed);
+                let left = absent(batch, &messages);
+                if !left.is_empty() {
+                    arrived.extend(self.recover(c, folder.id, left, &labels).await?);
                 }
+                next += batch.len();
+                self.batch = (self.batch * 4).min(BATCH);
             }
         }
 
@@ -484,6 +476,33 @@ impl Worker {
             }
         }
         Ok(())
+    }
+
+    /// Redemande autrement les messages qu'un serveur a passés sous silence.
+    async fn recover(&mut self, c: &mut Connection, folder: FolderId, left: Vec<u32>, labels: &[String]) -> Result<Vec<MessageId>> {
+        tracing::warn!("{} messages omis par le serveur dans le dossier {folder}, nouvel essai", left.len());
+        let mut arrived = Vec::new();
+        let mut queue = vec![left];
+        while let Some(uids) = queue.pop() {
+            self.reading = Some(Reading::Headers(folder, uids.clone()));
+            let messages = c.minimal_headers(folder, &uids, labels).await?;
+            self.read_done();
+            arrived.extend(self.store.ingest(self.account.id, folder, &messages)?);
+            (self.emit)(SyncEvent::Changed);
+            let left = absent(&uids, &messages);
+            if left.is_empty() {
+                continue;
+            }
+            // La réponse s'arrête sur un message fautif : on l'isole pour lire les suivants.
+            if left.len() < uids.len() {
+                queue.push(left);
+            } else if uids.len() == 1 {
+                self.shrink(folder, &uids);
+            } else {
+                queue.extend(left.chunks((left.len() / 6).max(1)).map(<[u32]>::to_vec));
+            }
+        }
+        Ok(arrived)
     }
 
     async fn prefetch(&mut self, c: &mut Connection) -> Result<()> {
@@ -674,6 +693,12 @@ impl Worker {
         }
         Ok(())
     }
+}
+
+/// UID demandés qui manquent dans la réponse.
+fn absent(asked: &[u32], got: &[NewMessage]) -> Vec<u32> {
+    let got: HashSet<u32> = got.iter().filter_map(|m| m.uid).collect();
+    asked.iter().filter(|u| !got.contains(u)).copied().collect()
 }
 
 fn private_dir(dir: &Path) -> Result<()> {

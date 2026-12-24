@@ -236,10 +236,33 @@ impl Connection {
         }
     }
 
+    /// Tous les UID du dossier sélectionné, qui annonce `exists` messages.
+    ///
+    /// La bibliothèque ne signale pas un refus en fin de réponse : une liste trop
+    /// courte est donc complétée par un autre moyen plutôt que crue sur parole.
+    pub async fn all_uids(&mut self, exists: u32) -> Result<Vec<u32>> {
+        if exists == 0 {
+            return Ok(Vec::new());
+        }
+        let mut uids = self.search("ALL").await?;
+        if uids.len() < exists as usize {
+            uids.extend(self.fetch("1:*", "(UID)").await?.iter().filter_map(|f| f.uid));
+            uids.sort_unstable();
+            uids.dedup();
+        }
+        Ok(uids)
+    }
+
     pub async fn search(&mut self, query: &str) -> Result<Vec<u32>> {
         let mut uids: Vec<u32> = timed(120, self.session.uid_search(query)).await?.into_iter().collect();
         uids.sort_unstable();
         Ok(uids)
+    }
+
+    /// Le strict nécessaire, pour les messages que le serveur n'arrive pas à décrire.
+    pub async fn minimal_headers(&mut self, folder: i64, uids: &[u32], labels: &[String]) -> Result<Vec<NewMessage>> {
+        let fetched = self.fetch(&uid_set(uids), "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER])").await?;
+        Ok(fetched.iter().filter_map(|f| new_message(f, folder, labels)).collect())
     }
 
     async fn fetch(&mut self, set: &str, query: &str) -> Result<Vec<Fetch>> {
@@ -247,6 +270,8 @@ impl Connection {
     }
 
     /// En-têtes d'un lot. `safe` évite BODYSTRUCTURE quand un serveur l'écrit mal.
+    ///
+    /// Le résultat peut être incomplet sans erreur : l'appelant compare avec `uids`.
     pub async fn headers(&mut self, folder: i64, uids: &[u32], with_preview: bool, safe: bool, labels: &[String]) -> Result<Vec<NewMessage>> {
         let mut query = format!("(UID FLAGS INTERNALDATE RFC822.SIZE {HEADERS}");
         if !safe {
@@ -260,34 +285,7 @@ impl Connection {
         }
         query.push(')');
         let fetched = self.fetch(&uid_set(uids), &query).await?;
-        Ok(fetched
-            .iter()
-            .filter_map(|f| {
-                let raw = f.header().unwrap_or_default();
-                let mut names = Vec::new();
-                match f.bodystructure() {
-                    Some(s) => attachment_names(s, &mut names),
-                    None if String::from_utf8_lossy(raw).to_ascii_lowercase().contains("multipart/mixed") => names.push(String::new()),
-                    None => {}
-                }
-                let flags = flags(f, labels);
-                Some(NewMessage {
-                    folder_id: folder,
-                    uid: Some(f.uid?),
-                    gmail_msgid: f.gmail_msg_id().copied(),
-                    headers: mime::parse_headers(raw),
-                    received: f.internal_date().map_or(0, |d| d.timestamp()),
-                    snippet: f.text().map(|t| mime::preview(raw, t)).unwrap_or_default(),
-                    size: f.size.unwrap_or(0) as i64,
-                    is_read: flags.is_read,
-                    is_flagged: flags.is_flagged,
-                    is_answered: flags.is_answered,
-                    is_draft: f.flags().any(|f| f == Flag::Draft),
-                    attachment_names: names,
-                    labels: flags.labels,
-                })
-            })
-            .collect())
+        Ok(fetched.iter().filter_map(|f| new_message(f, folder, labels)).collect())
     }
 
     /// Drapeaux d'une plage, ou seulement ce qui a changé depuis `since`.
@@ -372,6 +370,33 @@ impl Connection {
         self.session = timed(30, handle.done()).await?;
         Ok(self)
     }
+}
+
+fn new_message(f: &Fetch, folder: i64, labels: &[String]) -> Option<NewMessage> {
+    let uid = f.uid?;
+    let raw = f.header()?;
+    let mut names = Vec::new();
+    match f.bodystructure() {
+        Some(s) => attachment_names(s, &mut names),
+        None if String::from_utf8_lossy(raw).to_ascii_lowercase().contains("multipart/mixed") => names.push(String::new()),
+        None => {}
+    }
+    let flags = flags(f, labels);
+    Some(NewMessage {
+        folder_id: folder,
+        uid: Some(uid),
+        gmail_msgid: f.gmail_msg_id().copied(),
+        headers: mime::parse_headers(raw),
+        received: f.internal_date().map_or(0, |d| d.timestamp()),
+        snippet: f.text().map(|t| mime::preview(raw, t)).unwrap_or_default(),
+        size: f.size.unwrap_or(0) as i64,
+        is_read: flags.is_read,
+        is_flagged: flags.is_flagged,
+        is_answered: flags.is_answered,
+        is_draft: f.flags().any(|f| f == Flag::Draft),
+        attachment_names: names,
+        labels: flags.labels,
+    })
 }
 
 fn flags(f: &Fetch, labels: &[String]) -> FlagUpdate {

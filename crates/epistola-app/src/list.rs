@@ -25,7 +25,8 @@ pub struct MessageList {
     title: gtk::Label,
     subtitle: gtk::Label,
     tabs: gtk::Box,
-    tab_buttons: Vec<(Category, gtk::ToggleButton)>,
+    /// `None` : l'onglet Tout.
+    tab_buttons: Vec<(Option<Category>, gtk::ToggleButton)>,
     header: gtk::Stack,
     bulk_label: gtk::Label,
     banner: gtk::Label,
@@ -65,9 +66,9 @@ impl MessageList {
         head.append(&header);
 
         let tabs = gtk::Box::builder().css_classes(["ep-tabs"]).homogeneous(false).margin_top(12).build();
-        let mut tab_buttons: Vec<(Category, gtk::ToggleButton)> = Vec::new();
-        for &c in Category::ALL {
-            let b = gtk::ToggleButton::builder().label(c.label()).hexpand(true).build();
+        let mut tab_buttons: Vec<(Option<Category>, gtk::ToggleButton)> = Vec::new();
+        for c in Category::ALL.iter().copied().map(Some).chain([None]) {
+            let b = gtk::ToggleButton::builder().label(c.map_or("Tout", Category::label)).hexpand(true).build();
             if let Some((_, first)) = tab_buttons.first() {
                 b.set_group(Some(first));
             }
@@ -128,18 +129,18 @@ impl MessageList {
         Self { root, title, subtitle, tabs, tab_buttons, header, bulk_label, banner, body, empty, view, model, selection, items: Vec::new(), quiet }
     }
 
-    pub fn set_header(&self, title: &str, subtitle: &str, category: Option<Category>) {
+    pub fn set_header(&self, title: &str, subtitle: &str, tab: Option<Option<Category>>) {
         self.title.set_label(title);
         self.subtitle.set_label(subtitle);
-        self.tabs.set_visible(category.is_some());
+        self.tabs.set_visible(tab.is_some());
         for (c, b) in &self.tab_buttons {
-            b.set_active(Some(*c) == category);
+            b.set_active(Some(*c) == tab);
         }
     }
 
     /// Un point signale les onglets où des messages attendent.
     pub fn set_unread(&self, unread: &HashMap<Category, i64>) {
-        for (c, b) in &self.tab_buttons {
+        for (c, b) in self.tab_buttons.iter().filter_map(|(c, b)| Some((c.as_ref()?, b))) {
             let n = unread.get(c).copied().unwrap_or(0);
             b.set_label(&if n > 0 { format!("{} •", c.label()) } else { c.label().to_owned() });
             b.set_tooltip_text((n > 0).then(|| format!("{n} non lu{}", if n > 1 { "s" } else { "" })).as_deref());
