@@ -28,6 +28,9 @@ install -Dm644 data/icons/scalable/apps/io.github.mrp1xel.Epistola2.svg -t ~/.lo
 
 `epistola --demo` ouvre l'application avec de faux messages, sans réseau et sans toucher à tes données.
 
+Pour Ubuntu 24.04 et ses dérivées, `packaging/deb.sh` fabrique un paquet `.deb` dans `target/deb`.
+Il installe la commande `epistola2`, à côté de l'ancienne version si elle est présente.
+
 ## Ajouter un compte
 
 Le bouton « Ajouter » demande l'adresse, le mot de passe et les serveurs, puis vérifie la connexion avant d'enregistrer quoi que ce soit.
