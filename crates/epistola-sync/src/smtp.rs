@@ -1,3 +1,4 @@
+use crate::secrets::{Login, Secret};
 use crate::{Error, Result, is_local};
 use epistola_core::{Account, Security};
 use lettre::address::Envelope;
@@ -18,7 +19,7 @@ pub enum Outcome {
     Unsure(String),
 }
 
-fn transport(a: &Account, password: &str) -> Result<Transport> {
+fn transport(a: &Account, login: Option<&Login>) -> Result<Transport> {
     let host = a.smtp_host.as_str();
     let params = || TlsParameters::new(host.to_owned()).map_err(|e| Error::Network(e.to_string()));
     let tls = match a.smtp_security {
@@ -27,35 +28,38 @@ fn transport(a: &Account, password: &str) -> Result<Transport> {
         Security::Plain if is_local(host) => Tls::None,
         Security::Plain => return Err(Error::Refused("Connexion SMTP non chiffrée refusée".into())),
     };
-    Ok(Transport::builder_dangerous(host)
+    let builder = Transport::builder_dangerous(host)
         .port(a.smtp_port)
         .tls(tls)
-        .timeout(Some(Duration::from_secs(60)))
-        .credentials(Credentials::new(a.login.clone(), password.to_owned()))
-        .authentication(vec![Mechanism::Plain, Mechanism::Login])
-        .build())
+        .timeout(Some(Duration::from_secs(60)));
+    let Some(login) = login else { return Ok(builder.build()) };
+    let (secret, mechanisms) = match &login.secret {
+        Secret::Password(p) => (p, vec![Mechanism::Plain, Mechanism::Login]),
+        Secret::Token(t) => (t, vec![Mechanism::Xoauth2]),
+    };
+    Ok(builder.credentials(Credentials::new(login.user.clone(), secret.clone())).authentication(mechanisms).build())
 }
 
-pub async fn check(a: &Account, password: &str) -> Result<()> {
-    match transport(a, password)?.test_connection().await {
+pub async fn check(a: &Account, login: Option<&Login>) -> Result<()> {
+    match transport(a, login)?.test_connection().await {
         Ok(_) => Ok(()),
         Err(e) if e.is_permanent() => Err(Error::Auth(format!("Envoi (SMTP) : {e}"))),
         Err(e) => Err(Error::Network(format!("Envoi (SMTP) : {e}"))),
     }
 }
 
-pub async fn send(a: &Account, password: &str, from: &str, to: &[String], eml: &[u8]) -> Outcome {
+pub async fn send(a: &Account, login: Option<&Login>, from: &str, to: &[String], eml: &[u8]) -> Outcome {
     let envelope = || -> std::result::Result<Envelope, String> {
         let parse = |s: &str| s.parse().map_err(|e| format!("adresse « {s} » : {e}"));
         Envelope::new(Some(parse(from)?), to.iter().map(|t| parse(t)).collect::<std::result::Result<_, _>>()?).map_err(|e| e.to_string())
     };
-    let (envelope, transport) = match (envelope(), transport(a, password)) {
+    let (envelope, transport) = match (envelope(), transport(a, login)) {
         (Ok(e), Ok(t)) => (e, t),
         (Err(e), _) => return Outcome::Rejected(e),
         (_, Err(e)) => return Outcome::Rejected(e.to_string()),
     };
     // Connexion et identification d'abord : un échec ici ne laisse aucun doute.
-    if let Err(e) = check(a, password).await {
+    if let Err(e) = check(a, login).await {
         return match e {
             Error::Auth(e) => Outcome::Rejected(e),
             e => Outcome::TryLater(e.to_string()),

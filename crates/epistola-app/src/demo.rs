@@ -44,6 +44,7 @@ pub fn fill(store: &mut Store, dir: &std::path::Path) -> epistola_store::Result<
             login: "moi".into(),
             auth_kind: AuthKind::Password,
             is_gmail: gmail,
+            secret_ref: None,
         })?;
         for (path, name, role) in [
             ("INBOX", "INBOX", FolderRole::Inbox), ("Sent", "Envoyés", FolderRole::Sent), ("Drafts", "Brouillons", FolderRole::Drafts),

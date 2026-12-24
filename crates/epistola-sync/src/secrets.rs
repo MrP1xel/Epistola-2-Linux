@@ -1,8 +1,37 @@
-//! Mots de passe : uniquement dans le trousseau du bureau (Secret Service).
+//! Mots de passe : uniquement dans le trousseau du bureau (Secret Service) ou ses Comptes en ligne.
 
-use crate::{Error, Result};
+use crate::{Error, Result, goa};
+use epistola_core::{Account, AuthKind};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+
+#[derive(Clone)]
+pub enum Secret {
+    Password(String),
+    /// Jeton OAuth2, à redemander à chaque connexion : il expire en une heure environ.
+    Token(String),
+}
+
+#[derive(Clone)]
+pub struct Login {
+    pub user: String,
+    pub secret: Secret,
+}
+
+/// De quoi ouvrir une session. `smtp` vide : le serveur d'envoi ne demande rien.
+#[derive(Clone)]
+pub struct Access {
+    pub imap: Login,
+    pub smtp: Option<Login>,
+}
+
+impl Access {
+    /// Même mot de passe en réception et en envoi.
+    pub fn password(user: &str, password: &str) -> Self {
+        let login = Login { user: user.to_owned(), secret: Secret::Password(password.to_owned()) };
+        Self { imap: login.clone(), smtp: Some(login) }
+    }
+}
 
 #[derive(Clone)]
 pub enum Secrets {
@@ -16,6 +45,21 @@ fn unavailable(e: oo7::Error) -> Error {
 }
 
 impl Secrets {
+    /// À appeler à chaque connexion, sans garder le résultat.
+    pub async fn access(&self, account: &Account) -> Result<Access> {
+        if let Some(id) = goa::id_of(&account.secret_ref) {
+            return goa::access(id).await;
+        }
+        let secret = self.get(&account.secret_ref).await?.ok_or_else(|| Error::Auth("Mot de passe absent du trousseau".into()))?;
+        Ok(match account.auth_kind {
+            AuthKind::Password => Access::password(&account.login, &secret),
+            AuthKind::OAuth2 => {
+                let login = Login { user: account.login.clone(), secret: Secret::Token(secret) };
+                Access { imap: login.clone(), smtp: Some(login) }
+            }
+        })
+    }
+
     pub async fn get(&self, key: &str) -> Result<Option<String>> {
         match self {
             Secrets::Memory(m) => Ok(m.lock().expect("verrou sain").get(key).cloned()),
@@ -44,6 +88,10 @@ impl Secrets {
     }
 
     pub async fn delete(&self, key: &str) -> Result<()> {
+        // Le compte appartient au bureau : il y reste configuré.
+        if goa::id_of(key).is_some() {
+            return Ok(());
+        }
         match self {
             Secrets::Memory(m) => {
                 m.lock().expect("verrou sain").remove(key);

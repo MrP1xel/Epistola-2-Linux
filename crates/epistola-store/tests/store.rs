@@ -12,6 +12,7 @@ fn account(s: &mut Store, name: &str, gmail: bool) -> AccountId {
         login: "moi".into(),
         auth_kind: AuthKind::Password,
         is_gmail: gmail,
+        secret_ref: None,
     })
     .unwrap()
 }

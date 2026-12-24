@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-app"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "chrono",
  "epistola-core",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-core"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "ammonia",
  "base64 0.22.1",
@@ -551,7 +551,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-store"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "chrono",
  "epistola-core",
@@ -563,7 +563,7 @@ dependencies = [
 
 [[package]]
 name = "epistola-sync"
-version = "2.0.0-alpha.4"
+version = "2.0.0-alpha.5"
 dependencies = [
  "async-imap",
  "chrono",
@@ -580,6 +580,7 @@ dependencies = [
  "tokio",
  "tokio-rustls",
  "tracing",
+ "zbus",
 ]
 
 [[package]]

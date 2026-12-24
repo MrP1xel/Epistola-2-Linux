@@ -35,7 +35,7 @@ impl Dovecot {
         let base = dir.path().display();
         let capability = capability.map(|c| format!("imap_capability = {c}\n")).unwrap_or_default();
         let conf = format!(
-            "base_dir = {base}/run\nlog_path = {base}/log\nprotocols = imap\nssl = no\ndisable_plaintext_auth = no\nlisten = 127.0.0.1\n\
+            "base_dir = {base}/run\nlog_path = {base}/log\nprotocols = imap\nssl = no\ndisable_plaintext_auth = no\nauth_mechanisms = plain login xoauth2\nlisten = 127.0.0.1\n\
              default_internal_user = {internal}\ndefault_login_user = {login}\nfirst_valid_uid = 1\n{capability}\
              mail_location = maildir:{base}/mail/%u\n\
              service imap-login {{\n  chroot =\n  inet_listener imap {{\n    port = {port}\n  }}\n}}\nservice anvil {{\n  chroot =\n}}\n\
@@ -141,7 +141,9 @@ fn smtp_sink() -> (u16, Mails) {
                     }
                     let verb = l.split_whitespace().next().unwrap_or("").to_uppercase();
                     let answer = match verb.as_str() {
-                        "EHLO" => "250-test\r\n250 AUTH PLAIN LOGIN\r\n",
+                        "EHLO" => "250-test\r\n250 AUTH PLAIN LOGIN XOAUTH2\r\n",
+                        // « user=moi » et « Bearer secret », au format XOAUTH2.
+                        "AUTH" if l.contains("XOAUTH2") && !l.contains("dXNlcj1tb2kBYXV0aD1CZWFyZXIgc2VjcmV0AQE=") => "535 non\r\n",
                         "AUTH" => "235 ok\r\n",
                         "RCPT" => {
                             to.push(l.trim().to_owned());
@@ -206,6 +208,9 @@ fn launch(store: &Store, dir: &Path, secrets: &Secrets) -> (Engine, mpsc::Receiv
 
 impl Client {
     fn new(imap: u16, smtp: u16, password: &str) -> Self {
+        Self::with(imap, smtp, password, AuthKind::Password)
+    }
+    fn with(imap: u16, smtp: u16, password: &str, auth_kind: AuthKind) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("e.db")).unwrap();
         let account = store
@@ -216,8 +221,9 @@ impl Client {
                 imap: ("127.0.0.1".into(), imap, Security::Plain),
                 smtp: ("127.0.0.1".into(), smtp, Security::Plain),
                 login: "moi".into(),
-                auth_kind: AuthKind::Password,
+                auth_kind,
                 is_gmail: false,
+                secret_ref: None,
             })
             .unwrap();
         let secrets = Secrets::Memory(Arc::new(Mutex::new(HashMap::from([("epistola/moi@exemple.test".to_owned(), password.to_owned())]))));
@@ -523,6 +529,29 @@ fn messages_silently_left_out_are_asked_again() {
 }
 
 #[test]
+#[ignore = "demande dovecot-imapd"]
+fn an_expired_token_is_replaced_without_restarting() {
+    let d = Dovecot::start(None);
+    d.other_client().append("INBOX", &mail(1, "Bonjour", "", "Salut"));
+    let (smtp, sent) = smtp_sink();
+    let mut c = Client::with(d.port, smtp, "expiré", AuthKind::OAuth2);
+    c.wait_state(|s| matches!(s, AccountState::AuthError(_)));
+
+    let Secrets::Memory(m) = &c.secrets else { unreachable!() };
+    m.lock().unwrap().insert("epistola/moi@exemple.test".into(), "secret".into());
+    check_account_blocking(&c.store.account(c.account).unwrap(), &c.secrets).unwrap();
+    c.engine().sync_now();
+    c.wait_state(connected);
+    assert!(c.find(View::Inbox, "Bonjour").is_some());
+
+    let draft = Draft { to: vec![Address::new(None, "claire@exemple.test")], subject: "Par jeton".into(), body: "Oui".into(), ..Default::default() };
+    let outbox = c.dir.path().join("outbox");
+    queue_send(&mut c.store, &outbox, c.account, &draft, None, 0).unwrap();
+    c.engine().push();
+    wait_for("envoi par jeton", || !sent.lock().unwrap().is_empty());
+}
+
+#[test]
 fn unencrypted_remote_servers_are_refused() {
     let mut s = Store::open_in_memory().unwrap();
     let id = s
@@ -535,8 +564,10 @@ fn unencrypted_remote_servers_are_refused() {
             login: "a".into(),
             auth_kind: AuthKind::Password,
             is_gmail: false,
+            secret_ref: None,
         })
         .unwrap();
-    assert!(matches!(check_account_blocking(&s.account(id).unwrap(), "x"), Err(epistola_sync::Error::Refused(_))));
+    let secrets = Secrets::Memory(Arc::new(Mutex::new(HashMap::from([("epistola/a@b.test".to_owned(), "x".to_owned())]))));
+    assert!(matches!(check_account_blocking(&s.account(id).unwrap(), &secrets), Err(epistola_sync::Error::Refused(_))));
 }
 

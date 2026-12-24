@@ -1,6 +1,7 @@
 //! Synchronisation IMAP, envoi SMTP et trousseau.
 
 mod engine;
+mod goa;
 mod imap;
 mod mutf7;
 mod outbox;
@@ -8,8 +9,9 @@ mod secrets;
 mod smtp;
 
 pub use engine::{Engine, SyncEvent};
+pub use goa::{SystemAccount, system_accounts, system_accounts_blocking};
 pub use outbox::{discard_draft, queue_send, read_draft, save_draft};
-pub use secrets::Secrets;
+pub use secrets::{Access, Login, Secret, Secrets};
 
 use epistola_core::Account;
 
@@ -34,14 +36,14 @@ pub enum Error {
 pub type Result<T> = std::result::Result<T, Error>;
 
 /// Vérifie les identifiants en réception puis en envoi, sans rien modifier.
-pub async fn check_account(account: &Account, password: &str) -> Result<()> {
-    imap::Connection::open(account, password).await?.close().await;
-    smtp::check(account, password).await
+pub async fn check_account(account: &Account, access: &Access) -> Result<()> {
+    imap::Connection::open(account, &access.imap).await?.close().await;
+    smtp::check(account, access.smtp.as_ref()).await
 }
 
 /// Variante bloquante, pour l'assistant d'ajout de compte.
-pub fn check_account_blocking(account: &Account, password: &str) -> Result<()> {
-    runtime()?.block_on(check_account(account, password))
+pub fn check_account_blocking(account: &Account, secrets: &Secrets) -> Result<()> {
+    runtime()?.block_on(async { check_account(account, &secrets.access(account).await?).await })
 }
 
 /// Runtime court pour une opération isolée hors du moteur.

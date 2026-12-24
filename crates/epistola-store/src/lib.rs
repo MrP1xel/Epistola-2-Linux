@@ -50,6 +50,8 @@ pub struct NewAccount {
     pub login: String,
     pub auth_kind: AuthKind,
     pub is_gmail: bool,
+    /// Où trouver le secret. `None` : entrée du trousseau au nom de l'adresse.
+    pub secret_ref: Option<String>,
 }
 
 /// Couleurs attribuées dans l'ordre d'ajout des comptes.
@@ -113,7 +115,7 @@ impl Store {
             params![
                 a.address, a.display_name, a.short_label, ACCOUNT_COLORS[order as usize % ACCOUNT_COLORS.len()],
                 a.imap.0, a.imap.1, a.imap.2.as_str(), a.smtp.0, a.smtp.1, a.smtp.2.as_str(), a.login,
-                a.auth_kind.as_str(), format!("epistola/{}", a.address), a.is_gmail, order
+                a.auth_kind.as_str(), a.secret_ref.clone().unwrap_or_else(|| format!("epistola/{}", a.address)), a.is_gmail, order
             ],
         )?;
         let id = tx.last_insert_rowid();

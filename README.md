@@ -33,8 +33,10 @@ Il installe la commande `epistola2`, à côté de l'ancienne version si elle est
 
 ## Ajouter un compte
 
-Le bouton « Ajouter » demande l'adresse, le mot de passe et les serveurs, puis vérifie la connexion avant d'enregistrer quoi que ce soit.
-Gmail demande un [mot de passe d'application](https://myaccount.google.com/apppasswords).
+Le bouton « Ajouter » propose d'abord les comptes de messagerie déjà configurés dans les Comptes en ligne du bureau (Google, Microsoft, IMAP). Epistola s'y connecte sans recopier leurs identifiants. Les comptes Exchange, sans accès IMAP, ne peuvent pas être repris ainsi.
+
+Pour les autres, il demande l'adresse, le mot de passe et les serveurs, puis vérifie la connexion avant d'enregistrer quoi que ce soit.
+Sans passer par les Comptes en ligne, Gmail demande un [mot de passe d'application](https://myaccount.google.com/apppasswords).
 
 Les mots de passe vont dans le trousseau du système (GNOME Keyring, KWallet), jamais dans un fichier.
 Le courrier est dans `~/.local/share/epistola2` et `~/.cache/epistola2`.

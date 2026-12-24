@@ -4,12 +4,14 @@ use crate::app::{Act, Msg, Shared};
 use crate::widgets::*;
 use epistola_core::{AuthKind, Category, FolderRole, Security, SmartMailbox};
 use epistola_store::{NewAccount, Store};
-use epistola_sync::Secrets;
+use epistola_sync::{Secrets, SystemAccount};
 use relm4::Sender;
 use relm4::adw::{self, prelude::*};
 use relm4::gtk::{self, gio, glib};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 pub fn confirm(parent: &impl IsA<gtk::Widget>, title: &str, body: &str, action: &str, sender: &Sender<Msg>, msg: impl Fn() -> Msg + 'static) {
     let d = adw::AlertDialog::new(Some(title), Some(body));
@@ -150,12 +152,158 @@ pub fn source(parent: &impl IsA<gtk::Widget>, raw: &[u8]) {
     dialog.present(Some(parent));
 }
 
+/// Ce que partagent les deux façons d'ajouter un compte.
+#[derive(Clone)]
+struct AddAccount {
+    store: Shared,
+    secrets: Secrets,
+    sender: Sender<Msg>,
+    dialog: adw::Dialog,
+    error: adw::Banner,
+}
+
+impl AddAccount {
+    fn fail(&self, message: &str) {
+        self.error.set_title(&glib::markup_escape_text(message));
+        self.error.set_revealed(true);
+    }
+
+    /// Vérifie la connexion puis ajoute. Sans `secret`, le bureau garde les identifiants.
+    fn enroll(&self, new: NewAccount, secret: Option<String>, button: &gtk::Button) {
+        self.error.set_revealed(false);
+        let before = button.label().unwrap_or_default();
+        button.set_label("Vérification…");
+        // Un seul ajout à la fois, par l'une ou l'autre voie.
+        if let Some(content) = self.dialog.child() {
+            content.set_sensitive(false);
+        }
+        let (this, button) = (self.clone(), button.clone());
+        glib::spawn_future_local(async move {
+            let (candidate, secrets) = (new.clone(), this.secrets.clone());
+            let checked = gio::spawn_blocking(move || -> epistola_sync::Result<()> {
+                // Compte provisoire en mémoire : rien n'est gardé si la vérification échoue.
+                let mut scratch = Store::open_in_memory()?;
+                let id = scratch.add_account(&candidate)?;
+                let account = scratch.account(id)?;
+                let Some(secret) = secret else { return epistola_sync::check_account_blocking(&account, &secrets) };
+                let typed = Secrets::Memory(Arc::new(Mutex::new(HashMap::from([(account.secret_ref.clone(), secret.clone())]))));
+                epistola_sync::check_account_blocking(&account, &typed)?;
+                epistola_sync::runtime()?.block_on(secrets.set(&account.secret_ref, &secret))
+            })
+            .await
+            .unwrap_or_else(|_| Err(epistola_sync::Error::Network("vérification interrompue".into())));
+            let result = checked.map_err(|e| e.to_string()).and_then(|()| this.store.borrow_mut().add_account(&new).map_err(|e| e.to_string()));
+            match result {
+                Ok(_) => {
+                    this.sender.emit(Msg::AccountsChanged);
+                    this.dialog.close();
+                }
+                Err(e) => {
+                    this.fail(&e);
+                    button.set_label(&before);
+                    if let Some(content) = this.dialog.child() {
+                        content.set_sensitive(true);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Comptes en ligne du bureau, relus quand la fenêtre redevient active.
+    fn system_group(&self, parent: &impl IsA<gtk::Widget>) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::builder().title("Déjà sur ce système").visible(false).build();
+        // La démonstration ne touche pas aux vrais comptes.
+        if !matches!(self.secrets, Secrets::Keyring) {
+            return group;
+        }
+        if glib::find_program_in_path("gnome-control-center").is_some() {
+            let manage = gtk::Button::builder().label("Gérer…").tooltip_text("Ouvrir les Comptes en ligne du système").css_classes(["flat"]).valign(gtk::Align::Center).build();
+            let ctx = self.clone();
+            manage.connect_clicked(move |_| {
+                if let Err(e) = gio::Subprocess::newv(&["gnome-control-center".as_ref(), "online-accounts".as_ref()], gio::SubprocessFlags::NONE) {
+                    ctx.fail(&format!("Réglages du système : {e}"));
+                }
+            });
+            group.set_header_suffix(Some(&manage));
+        }
+        let rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
+        self.load(&group, &rows);
+        if let Some(window) = parent.root().and_downcast::<gtk::Window>() {
+            let (ctx, g, r) = (self.clone(), group.clone(), rows.clone());
+            let handler = window.connect_is_active_notify(move |w| {
+                if w.is_active() {
+                    ctx.load(&g, &r);
+                }
+            });
+            let handler = Cell::new(Some(handler));
+            self.dialog.connect_closed(move |_| {
+                if let Some(h) = handler.take() {
+                    window.disconnect(h);
+                }
+            });
+        }
+        group
+    }
+
+    fn load(&self, group: &adw::PreferencesGroup, rows: &Rc<RefCell<Vec<adw::ActionRow>>>) {
+        let (this, group, rows) = (self.clone(), group.clone(), rows.clone());
+        glib::spawn_future_local(async move {
+            let found = gio::spawn_blocking(epistola_sync::system_accounts_blocking).await;
+            // Relire la liste pendant une vérification effacerait le bouton en cours.
+            if this.dialog.child().is_some_and(|c| !c.is_sensitive()) {
+                return;
+            }
+            let found = match found {
+                Ok(Ok(Some(f))) => f,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(e)) => return tracing::warn!("{e}"),
+            };
+            for row in rows.borrow_mut().drain(..) {
+                group.remove(&row);
+            }
+            group.set_description(Some(if found.is_empty() {
+                "Aucun compte de messagerie dans les Comptes en ligne du système."
+            } else {
+                "Epistola s'y connecte sans te redemander ton mot de passe."
+            }));
+            let known: Vec<String> = this.store.borrow().accounts().unwrap_or_default().into_iter().map(|a| a.address).collect();
+            for account in found {
+                let row = this.system_row(account, &known);
+                group.add(&row);
+                rows.borrow_mut().push(row);
+            }
+            group.set_visible(true);
+        });
+    }
+
+    fn system_row(&self, found: SystemAccount, known: &[String]) -> adw::ActionRow {
+        let row = adw::ActionRow::builder().title(glib::markup_escape_text(&found.address)).subtitle(glib::markup_escape_text(&found.provider)).build();
+        match found.account {
+            Ok(new) if known.contains(&new.address) => row.add_suffix(&label("Déjà ajouté", &["meta"])),
+            Ok(new) => {
+                let add = gtk::Button::builder().label("Ajouter").valign(gtk::Align::Center).build();
+                let ctx = self.clone();
+                add.connect_clicked(move |b| ctx.enroll(new.clone(), None, b));
+                row.add_suffix(&add);
+                row.set_activatable_widget(Some(&add));
+            }
+            Err(reason) => {
+                row.set_subtitle(&glib::markup_escape_text(&format!("{} · {reason}", found.provider)));
+            }
+        }
+        row
+    }
+}
+
 const SECURITY: [Security; 2] = [Security::Tls, Security::StartTls];
 
 pub fn add_account(parent: &impl IsA<gtk::Widget>, store: &Shared, secrets: &Secrets, sender: &Sender<Msg>) {
     let dialog = adw::Dialog::builder().title("Ajouter un compte").content_width(480).build();
     let page = adw::PreferencesPage::new();
-    let main = adw::PreferencesGroup::new();
+    let error = adw::Banner::new("");
+    let ctx = AddAccount { store: store.clone(), secrets: secrets.clone(), sender: sender.clone(), dialog: dialog.clone(), error: error.clone() };
+    page.add(&ctx.system_group(parent));
+    let main = adw::PreferencesGroup::builder().title("Avec un mot de passe").build();
     let name = adw::EntryRow::builder().title("Ton nom").build();
     let address = adw::EntryRow::builder().title("Adresse mail").input_purpose(gtk::InputPurpose::Email).build();
     let password = adw::PasswordEntryRow::builder().title("Mot de passe").build();
@@ -197,7 +345,6 @@ pub fn add_account(parent: &impl IsA<gtk::Widget>, store: &Shared, secrets: &Sec
         combo.connect_selected_notify(move |c| port.set_value(if c.selected() == 0 { tls } else { starttls }));
     }
 
-    let error = adw::Banner::new("");
     let add = gtk::Button::builder().label("Vérifier et ajouter").css_classes(["ep-send"]).halign(gtk::Align::Center).margin_top(8).margin_bottom(16).build();
     let gmail = Rc::new(Cell::new(false));
     {
@@ -225,7 +372,6 @@ pub fn add_account(parent: &impl IsA<gtk::Widget>, store: &Shared, secrets: &Sec
     view.add_bottom_bar(&add);
     dialog.set_child(Some(&view));
 
-    let (store, secrets, sender, d) = (store.clone(), secrets.clone(), sender.clone(), dialog.clone());
     add.connect_clicked(move |button| {
         let text = |e: &adw::EntryRow| e.text().trim().to_owned();
         let addr = text(&address).to_lowercase();
@@ -249,37 +395,9 @@ pub fn add_account(parent: &impl IsA<gtk::Widget>, store: &Shared, secrets: &Sec
             auth_kind: AuthKind::Password,
             is_gmail: gmail.get(),
             address: addr,
+            secret_ref: None,
         };
-        error.set_revealed(false);
-        button.set_sensitive(false);
-        button.set_label("Vérification…");
-        let (store, secrets, sender, d, error, button) = (store.clone(), secrets.clone(), sender.clone(), d.clone(), error.clone(), button.clone());
-        glib::spawn_future_local(async move {
-            let (candidate, key) = (new.clone(), secret.clone());
-            let checked = gio::spawn_blocking(move || -> epistola_sync::Result<()> {
-                // Compte provisoire en mémoire : rien n'est gardé si la vérification échoue.
-                let mut scratch = Store::open_in_memory()?;
-                let id = scratch.add_account(&candidate)?;
-                let account = scratch.account(id)?;
-                epistola_sync::check_account_blocking(&account, &key)?;
-                epistola_sync::runtime()?.block_on(secrets.set(&account.secret_ref, &key))
-            })
-            .await
-            .unwrap_or_else(|_| Err(epistola_sync::Error::Network("vérification interrompue".into())));
-            let result = checked.map_err(|e| e.to_string()).and_then(|()| store.borrow_mut().add_account(&new).map_err(|e| e.to_string()));
-            match result {
-                Ok(_) => {
-                    sender.emit(Msg::AccountsChanged);
-                    d.close();
-                }
-                Err(e) => {
-                    error.set_title(&glib::markup_escape_text(&e));
-                    error.set_revealed(true);
-                    button.set_sensitive(true);
-                    button.set_label("Vérifier et ajouter");
-                }
-            }
-        });
+        ctx.enroll(new, Some(secret), button);
     });
     dialog.present(Some(parent));
 }
@@ -318,11 +436,17 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, sender: &Send
 
     let accounts = adw::PreferencesGroup::builder().title("Comptes").build();
     for a in store.borrow().accounts().unwrap_or_default() {
-        let row = adw::ActionRow::builder().title(glib::markup_escape_text(&a.address)).subtitle(glib::markup_escape_text(&a.imap_host)).build();
+        let host = if a.from_system() { format!("Compte du système · {}", a.imap_host) } else { a.imap_host.clone() };
+        let row = adw::ActionRow::builder().title(glib::markup_escape_text(&a.address)).subtitle(glib::markup_escape_text(&host)).build();
         let b = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Retirer ce compte").valign(gtk::Align::Center).css_classes(["flat"]).build();
+        let body = if a.from_system() {
+            "Le courrier local est effacé de cet ordinateur. Le compte reste dans les Comptes en ligne du système, et rien n'est supprimé sur le serveur."
+        } else {
+            "Le courrier local et le mot de passe enregistré sont effacés de cet ordinateur. Rien n'est supprimé sur le serveur."
+        };
         let (s, d, id, addr) = (sender.clone(), dialog.clone(), a.id, a.address.clone());
         b.connect_clicked(move |_| {
-            confirm(&d, &format!("Retirer {addr} ?"), "Le courrier local et le mot de passe enregistré sont effacés de cet ordinateur. Rien n'est supprimé sur le serveur.", "Retirer", &s, move || Msg::RemoveAccount(id));
+            confirm(&d, &format!("Retirer {addr} ?"), body, "Retirer", &s, move || Msg::RemoveAccount(id));
         });
         row.add_suffix(&b);
         accounts.add(&row);

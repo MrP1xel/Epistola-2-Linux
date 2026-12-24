@@ -1,5 +1,6 @@
 //! Connexion IMAP : ouverture, sélection, lectures et déplacements.
 
+use crate::secrets::{Login, Secret};
 use crate::{Error, Result, is_local, mutf7};
 use async_imap::error::Error as ImapError;
 use async_imap::imap_proto::BodyStructure;
@@ -103,8 +104,17 @@ pub fn uid_set(uids: &[u32]) -> String {
     out.iter().map(|(a, b)| if a == b { a.to_string() } else { format!("{a}:{b}") }).collect::<Vec<_>>().join(",")
 }
 
+/// Le jeton part en premier ; à un refus détaillé, le protocole veut une réponse vide.
+struct XOAuth2(Option<String>);
+impl async_imap::Authenticator for XOAuth2 {
+    type Response = String;
+    fn process(&mut self, _: &[u8]) -> String {
+        self.0.take().unwrap_or_default()
+    }
+}
+
 impl Connection {
-    pub async fn open(a: &Account, password: &str) -> Result<Self> {
+    pub async fn open(a: &Account, login: &Login) -> Result<Self> {
         let host = a.imap_host.as_str();
         if a.imap_security == Security::Plain && !is_local(host) {
             return Err(Error::Refused("Connexion IMAP non chiffrée refusée".into()));
@@ -126,7 +136,13 @@ impl Connection {
             timed(20, client.run_command_and_check_ok("STARTTLS", None)).await?;
             client = Client::new(encrypt(client.into_inner()).await?);
         }
-        let login = tokio::time::timeout(Duration::from_secs(30), client.login(&a.login, password)).await;
+        let login = tokio::time::timeout(Duration::from_secs(30), async {
+            match &login.secret {
+                Secret::Password(p) => client.login(&login.user, p).await,
+                Secret::Token(t) => client.authenticate("XOAUTH2", XOAuth2(Some(format!("user={}\x01auth=Bearer {t}\x01\x01", login.user)))).await,
+            }
+        })
+        .await;
         let mut session = match login {
             Ok(Ok(s)) => s,
             Ok(Err((e, _))) => {

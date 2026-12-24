@@ -309,30 +309,23 @@ impl Worker {
         self.strikes = 0;
     }
 
-    async fn password(&mut self) -> Result<String> {
-        if self.account.auth_kind == AuthKind::OAuth2 {
-            return Err(Error::Auth("La connexion OAuth2 n'est pas encore disponible".into()));
-        }
-        self.secrets.get(&self.account.secret_ref).await?.ok_or_else(|| Error::Auth("Mot de passe absent du trousseau".into()))
-    }
-
     async fn session(&mut self, rx: &mut UnboundedReceiver<Task>, tx: &UnboundedSender<Task>) -> Result<()> {
-        let password = self.password().await?;
-        let mut c = Connection::open(&self.account, &password).await?;
-        let _watcher = c.idle.then(|| Watcher(tokio::spawn(watch(self.account.clone(), password.clone(), tx.clone()))));
+        let access = self.secrets.access(&self.account).await?;
+        let mut c = Connection::open(&self.account, &access.imap).await?;
+        let _watcher = c.idle.then(|| Watcher(tokio::spawn(watch(self.account.clone(), self.secrets.clone(), tx.clone()))));
         let mut next_full = tokio::time::Instant::now();
         loop {
-            self.push_pending(&mut c, &password).await?;
+            self.push_pending(&mut c).await?;
             if tokio::time::Instant::now() >= next_full {
                 self.state(AccountState::Syncing);
                 self.inbox_dirty = false;
-                self.sync_all(&mut c, rx, &password).await?;
+                self.sync_all(&mut c, rx).await?;
                 next_full = tokio::time::Instant::now() + FULL_SYNC_EVERY;
                 self.state(AccountState::Connected);
             } else if self.inbox_dirty {
                 self.inbox_dirty = false;
                 if let Some(inbox) = self.store.folder_by_role(self.account.id, FolderRole::Inbox)? {
-                    self.sync_folder(&mut c, &inbox, rx, &password).await?;
+                    self.sync_folder(&mut c, &inbox, rx).await?;
                     self.prefetch(&mut c).await?;
                 }
             }
@@ -367,14 +360,14 @@ impl Worker {
 
     /// Entre deux lots : un message ouvert ou une action ne doivent pas attendre
     /// la fin d'une longue synchro.
-    async fn interleave(&mut self, c: &mut Connection, rx: &mut UnboundedReceiver<Task>, password: &str) -> Result<()> {
+    async fn interleave(&mut self, c: &mut Connection, rx: &mut UnboundedReceiver<Task>) -> Result<()> {
         while let Ok(task) = rx.try_recv() {
             self.handle(c, task).await?;
         }
-        self.push_pending(c, password).await
+        self.push_pending(c).await
     }
 
-    async fn sync_all(&mut self, c: &mut Connection, rx: &mut UnboundedReceiver<Task>, password: &str) -> Result<()> {
+    async fn sync_all(&mut self, c: &mut Connection, rx: &mut UnboundedReceiver<Task>) -> Result<()> {
         let mut keep = Vec::new();
         let mut folders = Vec::new();
         for f in c.folders().await? {
@@ -393,7 +386,7 @@ impl Worker {
             if folder.role == Some(FolderRole::All) {
                 continue;
             }
-            match self.sync_folder(c, &folder, rx, password).await {
+            match self.sync_folder(c, &folder, rx).await {
                 // Un dossier illisible (droits, nom étrange) ne bloque pas les autres.
                 Err(Error::Refused(m)) => tracing::warn!("dossier {} ignoré : {m}", folder.id),
                 r => r?,
@@ -408,7 +401,7 @@ impl Worker {
         Ok(())
     }
 
-    async fn sync_folder(&mut self, c: &mut Connection, folder: &Folder, rx: &mut UnboundedReceiver<Task>, password: &str) -> Result<()> {
+    async fn sync_folder(&mut self, c: &mut Connection, folder: &Folder, rx: &mut UnboundedReceiver<Task>) -> Result<()> {
         let path = folder.imap_path.as_str();
         let mailbox = c.select(path).await?;
         let validity = mailbox.uid_validity.unwrap_or(0);
@@ -437,7 +430,7 @@ impl Worker {
             let mut next = 0;
             while next < missing.len() {
                 if next > 0 {
-                    self.interleave(c, rx, password).await?;
+                    self.interleave(c, rx).await?;
                     c.ensure_selected(path).await?;
                 }
                 let batch = &missing[next..missing.len().min(next + self.batch)];
@@ -556,9 +549,9 @@ impl Worker {
 
     // --- File d'actions ----------------------------------------------------
 
-    async fn push_pending(&mut self, c: &mut Connection, password: &str) -> Result<()> {
+    async fn push_pending(&mut self, c: &mut Connection) -> Result<()> {
         while let Some(action) = self.store.next_pending(self.account.id)? {
-            match self.execute(c, &action, password).await {
+            match self.execute(c, &action).await {
                 Ok(true) => self.store.pending_done(&action)?,
                 // Envoi reporté : déjà remis en file.
                 Ok(false) => {}
@@ -580,7 +573,7 @@ impl Worker {
         self.store.folder(folder).map_err(|_| Error::Refused("Le dossier n'existe plus".into()))
     }
 
-    async fn execute(&mut self, c: &mut Connection, action: &PendingAction, password: &str) -> Result<bool> {
+    async fn execute(&mut self, c: &mut Connection, action: &PendingAction) -> Result<bool> {
         const GONE: &str = "Message introuvable sur le serveur";
         let gone = || Error::Refused(GONE.into());
         match &action.kind {
@@ -615,7 +608,9 @@ impl Worker {
             }
             PendingKind::Send { eml_path, from, recipients, draft_id, .. } => {
                 let eml = std::fs::read(eml_path)?;
-                match smtp::send(&self.account, password, from, recipients, &eml).await {
+                // La session peut durer plus longtemps qu'un jeton.
+                let access = self.secrets.access(&self.account).await?;
+                match smtp::send(&self.account, access.smtp.as_ref(), from, recipients, &eml).await {
                     Outcome::Sent => {
                         // Étape séparée : un échec de copie ne doit jamais renvoyer le message.
                         if self.account.is_gmail {
@@ -720,11 +715,11 @@ fn backoff(failures: u32) -> Duration {
 }
 
 /// Seconde connexion, en écoute sur la réception.
-async fn watch(account: Account, password: String, tx: UnboundedSender<Task>) {
+async fn watch(account: Account, secrets: Secrets, tx: UnboundedSender<Task>) {
     let mut failures = 0;
     loop {
         let session = async {
-            let mut c = Connection::open(&account, &password).await?;
+            let mut c = Connection::open(&account, &secrets.access(&account).await?.imap).await?;
             c.select("INBOX").await?;
             loop {
                 failures = 0;

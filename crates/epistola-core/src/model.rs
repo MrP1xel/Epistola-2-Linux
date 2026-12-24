@@ -87,6 +87,15 @@ pub struct Account {
     pub enabled: bool,
 }
 
+impl Account {
+    /// Début de `secret_ref` quand les Comptes en ligne du bureau gardent le secret.
+    pub const SYSTEM: &str = "goa:";
+
+    pub fn from_system(&self) -> bool {
+        self.secret_ref.starts_with(Self::SYSTEM)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Folder {
     pub id: FolderId,
