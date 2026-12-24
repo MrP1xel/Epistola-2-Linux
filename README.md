@@ -12,6 +12,16 @@ Le [guide illustré](docs/aide.md) décrit chaque fonction. Les nouveautés sont
 
 ## Installer
 
+Pour Ubuntu 24.04 et ses dérivées (Zorin OS 18, Linux Mint 22), sur PC 64 bits, télécharge le paquet `.deb` de la [dernière version](https://github.com/MrP1xel/Epistola-2-Linux/releases), puis, dans le dossier du téléchargement :
+
+```sh
+sudo apt install ./epistola2_*_amd64.deb
+```
+
+Il installe la commande `epistola2`, à côté de l'ancienne version si elle est présente.
+
+## Compiler
+
 Il faut Rust 1.93 ou plus récent, et les bibliothèques GTK 4.14, Libadwaita 1.5 et WebKitGTK 6.0.
 
 ```sh
@@ -31,7 +41,6 @@ install -Dm644 data/icons/256x256/apps/io.github.mrp1xel.Epistola2.png -t ~/.loc
 `epistola --demo` ouvre l'application avec de faux messages, sans toucher à tes données.
 
 Pour Ubuntu 24.04 et ses dérivées, `packaging/deb.sh` fabrique un paquet `.deb` dans `target/deb`.
-Il installe la commande `epistola2`, à côté de l'ancienne version si elle est présente.
 
 ## Ajouter un compte
 
