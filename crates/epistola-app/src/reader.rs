@@ -312,7 +312,7 @@ impl Reader {
             l.set_wrap(true);
             texts.append(&l);
         };
-        line(&format!("{} a été victime d'une fuite de données en {}{more}", last.title, last.month()), &[]);
+        line(&format!("Société victime d'une fuite de données en {} : {}{more}", last.month(), last.title), &[]);
         if o.breach_details {
             for b in self.breaches.iter().take(LISTED) {
                 let size = b.size().map_or(String::new(), |n| format!(" · {n}"));
