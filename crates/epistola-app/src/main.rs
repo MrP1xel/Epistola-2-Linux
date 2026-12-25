@@ -16,6 +16,7 @@ mod media;
 mod reader;
 mod sidebar;
 mod theme;
+mod update;
 mod widgets;
 
 use epistola_store::Store;
@@ -47,8 +48,23 @@ fn main() {
         .with_writer(std::io::stderr)
         .init();
     let demo = std::env::args().any(|a| a == "--demo");
+    if std::env::args().any(|a| a == "--version" || a == "-V") {
+        println!("Epistola {}", update::CURRENT);
+        return;
+    }
+    if std::env::args().any(|a| a == "--check-update") {
+        match update::check() {
+            Ok(Some(r)) => println!("Epistola {} est disponible (installée : {})", r.version, update::CURRENT),
+            Ok(None) => println!("Epistola est à jour (version {})", update::CURRENT),
+            Err(e) => {
+                eprintln!("Recherche impossible : {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if std::env::args().any(|a| a == "--help" || a == "-h") {
-        println!("epistola [--demo]\n\n  --demo   ouvre des boîtes fictives, sans réseau et sans rien enregistrer");
+        println!("epistola [--demo]\n\n  --demo           ouvre des boîtes fictives, sans réseau et sans rien enregistrer\n  --version        affiche la version\n  --check-update   cherche une version plus récente sur GitHub");
         return;
     }
 

@@ -2,10 +2,11 @@
 
 use crate::app::Msg;
 use crate::widgets::{clear, label};
-use crate::{APP_ID, files};
+use crate::{APP_ID, files, update};
 use relm4::Sender;
 use relm4::adw::{self, prelude::*};
 use relm4::gtk::{self, gio, glib};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 const GUIDE: &str = include_str!("../../../docs/aide.md");
@@ -232,6 +233,65 @@ pub fn open(app: &gtk::Application, sender: &Sender<Msg>) {
     }
 }
 
+/// Ligne « Mises à jour » : cherche une release plus récente sur GitHub, puis l'installe.
+fn update_row() -> gtk::ListBox {
+    let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).margin_top(10).build();
+    let row = adw::ActionRow::builder().title("Mises à jour").subtitle(format!("Version installée : {}", update::CURRENT)).build();
+    let button = gtk::Button::builder().label("Vérifier").valign(gtk::Align::Center).build();
+    row.add_suffix(&button);
+    list.append(&row);
+    let found: Rc<RefCell<Option<update::Release>>> = Rc::default();
+    let say = |row: &adw::ActionRow, text: &str| row.set_subtitle(&glib::markup_escape_text(text));
+    button.connect_clicked({
+        let row = row.clone();
+        move |button| {
+            button.set_sensitive(false);
+            let pending = found.borrow_mut().take();
+            let (row, button, found) = (row.clone(), button.clone(), found.clone());
+            glib::spawn_future_local(async move {
+                match pending {
+                    None => {
+                        say(&row, "Recherche d'une nouvelle version…");
+                        match gio::spawn_blocking(update::check).await.unwrap_or_else(|_| Err("recherche interrompue".into())) {
+                            Ok(Some(release)) => {
+                                say(&row, &format!("La version {} est disponible (installée : {})", release.version, update::CURRENT));
+                                button.set_label("Mettre à jour");
+                                *found.borrow_mut() = Some(release);
+                            }
+                            Ok(None) => {
+                                say(&row, &format!("Epistola est à jour (version {})", update::CURRENT));
+                                button.set_label("Vérifier à nouveau");
+                            }
+                            Err(e) => {
+                                say(&row, &format!("Recherche impossible : {e}"));
+                                button.set_label("Réessayer");
+                            }
+                        }
+                    }
+                    Some(release) => {
+                        say(&row, &format!("Téléchargement de la version {}, puis installation (un mot de passe sera demandé)…", release.version));
+                        let kept = release.clone();
+                        match gio::spawn_blocking(move || update::install(&release)).await.unwrap_or_else(|_| Err("installation interrompue".into())) {
+                            Ok(()) => {
+                                say(&row, &format!("Version {} installée : ferme Epistola puis relance-le pour l'utiliser.", kept.version));
+                                button.set_label("Installée");
+                                return;
+                            }
+                            Err(e) => {
+                                say(&row, &format!("{e}. Nouvelle tentative possible."));
+                                button.set_label("Mettre à jour");
+                                *found.borrow_mut() = Some(kept);
+                            }
+                        }
+                    }
+                }
+                button.set_sensitive(true);
+            });
+        }
+    });
+    list
+}
+
 pub fn about(parent: &impl IsA<gtk::Widget>, sender: &Sender<Msg>) {
     let dialog = adw::Dialog::builder().title("À propos").content_width(560).content_height(700).build();
     let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).margin_top(6).margin_start(28).margin_end(28).margin_bottom(28).build();
@@ -242,7 +302,7 @@ pub fn about(parent: &impl IsA<gtk::Widget>, sender: &Sender<Msg>) {
         l
     };
     centered("Epistola", &["serif", "ep-list-title"]);
-    centered(&format!("Version {}", env!("CARGO_PKG_VERSION")), &["meta"]);
+    centered(&format!("Version {}", update::CURRENT), &["meta"]);
     centered("Un client mail pour Linux, écrit en Rust en partant de zéro.", &["ep-help-text"]);
     let links = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).margin_top(10).build();
     let issues = format!("{SOURCE}/issues");
@@ -259,6 +319,7 @@ pub fn about(parent: &impl IsA<gtk::Widget>, sender: &Sender<Msg>) {
         links.append(&row);
     }
     content.append(&links);
+    content.append(&update_row());
     let news = label("Nouveautés", &["serif", "ep-help-heading"]);
     news.set_margin_top(18);
     content.append(&news);

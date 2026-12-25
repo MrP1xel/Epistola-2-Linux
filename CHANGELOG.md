@@ -1,5 +1,10 @@
 # Changelog
 
+## 2.0.0-alpha.15 · 25 décembre 2026
+
+- « À propos » cherche une version plus récente sur GitHub et peut l'installer en un clic
+- `epistola2 --version` affiche la version, `epistola2 --check-update` cherche une mise à jour
+
 ## 2.0.0-alpha.14 · 24 décembre 2026
 
 - Aide illustrée dans l'application (touche `F1`), avec une recherche
