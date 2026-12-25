@@ -42,6 +42,22 @@ pub fn is_personal(domain: &str) -> bool {
     PERSONAL.iter().any(|p| domain.strip_suffix(p).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
 }
 
+/// Domaine de la société : « news.exemple.co.uk » donne « exemple.co.uk ».
+/// Refuse les adresses IP et les noms de machines du réseau local.
+///
+/// `soup::tld_get_base_domain` ferait ce travail, mais sa version Rust relit une mémoire déjà libérée :
+/// le nom revenait abîmé, et presque aucun logo n'était trouvé.
+fn base_domain(domain: &str) -> Option<String> {
+    let domain = domain.to_ascii_lowercase();
+    let clean = domain.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) && domain.split('.').all(|part| !part.is_empty());
+    if !clean || !epistola_core::unsubscribe::public_host(&format!("https://{domain}")) {
+        return None;
+    }
+    let starts = std::iter::once(0).chain(domain.match_indices('.').map(|(i, _)| i + 1));
+    let base = starts.map(|i| &domain[i..]).filter(|d| !soup::tld_domain_is_public_suffix(d)).last()?;
+    Some(base.to_owned())
+}
+
 pub struct Logos {
     session: soup::Session,
     dir: PathBuf,
@@ -73,11 +89,7 @@ impl Logos {
         if !self.enabled.get() {
             return None;
         }
-        // Refuse aussi les adresses IP et les noms de machines du réseau local.
-        let domain = soup::tld_get_base_domain(&domain.to_lowercase()).ok()?.to_string();
-        if is_personal(&domain) || !domain.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) {
-            return None;
-        }
+        let domain = base_domain(domain).filter(|d| !is_personal(d))?;
         if let Some(found) = self.known.borrow().get(&domain) {
             return found.clone();
         }
@@ -235,7 +247,7 @@ pub fn sender_avatar(name: &str, address: &str, logo: Option<&gdk::Texture>, siz
 
 #[cfg(test)]
 mod tests {
-    use super::{decode, is_personal, page_icons};
+    use super::{base_domain, decode, is_personal, page_icons};
     use relm4::gtk::glib;
 
     #[test]
@@ -256,6 +268,21 @@ mod tests {
         let p = decode(&glib::Bytes::from_owned(data)).unwrap();
         assert_eq!((p.width(), p.height()), (192, 96));
         assert!(decode(&glib::Bytes::from_static(b"<html>")).is_none());
+    }
+
+    #[test]
+    fn the_company_domain_is_kept_intact() {
+        for (sender, base) in [
+            ("github.com", "github.com"),
+            ("News.Exemple.CO.UK", "exemple.co.uk"),
+            ("e.mail.fnac.com", "fnac.com"),
+            ("un-nom-de-domaine-vraiment-tres-long.boutique.fr", "boutique.fr"),
+        ] {
+            assert_eq!(base_domain(sender).as_deref(), Some(base));
+        }
+        for refused in ["", "com", "co.uk", "192.168.1.1", "imprimante.local", "localhost", "a..fr", "é.fr", "x/y.fr"] {
+            assert_eq!(base_domain(refused), None, "{refused}");
+        }
     }
 
     #[test]

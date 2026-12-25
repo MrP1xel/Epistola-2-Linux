@@ -3,7 +3,8 @@
 ## 2.0.0-alpha.16 · 25 décembre 2026
 
 - Un bandeau en haut du message signale si la société qui écrit a été victime d'une fuite de données, d'après Have I Been Pwned
-- Les logos des sociétés sont trouvés plus souvent, et cherchés de nouveau après une coupure du réseau
+- Corrige les logos des sociétés, qui manquaient presque toujours : le nom du site était mal lu, ce qui pouvait même fermer Epistola
+- Les logos sont cherchés à plus d'endroits du site, et de nouveau après une coupure du réseau
 - Sans logo ni nom, l'expéditeur garde une pastille avec une silhouette
 
 ## 2.0.0-alpha.15 · 25 décembre 2026
