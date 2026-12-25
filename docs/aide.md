@@ -81,6 +81,8 @@ Le logo de la société qui écrit s'affiche à côté du message, dans la liste
 
 Un bandeau en haut du message signale si la société qui écrit a déjà été victime d'une fuite de données. **Détails** donne la date, le nombre de comptes et les données exposées. Cela ne veut pas dire que ton adresse y figure.
 
+![Le bandeau d'une fuite de données](aide/fuite.webp)
+
 Les fuites viennent du catalogue public [Have I Been Pwned](https://haveibeenpwned.com). Seules celles qui sont confirmées sont montrées, et la société est reconnue à son adresse mail. L'absence de bandeau ne garantit donc pas qu'il n'y a jamais eu de fuite.
 
 ### Autres actions
