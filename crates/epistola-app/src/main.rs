@@ -2,6 +2,7 @@ mod account;
 mod app;
 mod avatar;
 mod badge;
+mod breaches;
 mod compose;
 mod dialogs;
 mod editor;

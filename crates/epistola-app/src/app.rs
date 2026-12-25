@@ -1,6 +1,7 @@
 //! Fenêtre principale : l'état de navigation vit ici et descend vers les panneaux.
 
 use crate::list::MessageList;
+use crate::breaches::Breaches;
 use crate::logos::Logos;
 use crate::reader::{Options, Reader, message_menu};
 use crate::sidebar::{Sidebar, updated};
@@ -83,6 +84,7 @@ pub enum Msg {
     /// Messages lâchés sur une entrée de la colonne.
     Dropped(Vec<MessageId>, View),
     LogoFound,
+    BreachesChanged,
     Activate,
     Step(isize),
     SelectAll,
@@ -192,6 +194,7 @@ pub struct App {
     sort: Sort,
     only: Only,
     logos: Rc<Logos>,
+    breaches: Rc<Breaches>,
     open: Option<MessageId>,
     options: Options,
     body_error: Option<String>,
@@ -219,6 +222,11 @@ pub struct Widgets {
 }
 
 const PAGE: usize = 100;
+
+/// Message qui n'a pas droit au nom de la société qu'il affiche.
+fn spoofed(m: &MessageDetail) -> bool {
+    m.row.authenticated == Some(false) || m.folder.role == Some(FolderRole::Spam)
+}
 
 impl Component for App {
     type CommandOutput = ();
@@ -273,6 +281,11 @@ impl Component for App {
         let accounts = init.store.accounts().unwrap_or_default();
         let sort = setting("sort").and_then(|s| Sort::ALL.iter().find(|x| x.1 == s)).map_or(Sort::default(), |s| s.0);
         let logos = Logos::new(init.paths.cache.join("logos"), !init.demo && setting("logos").as_deref() != Some("off"), &input);
+        let breaches = if init.demo {
+            Breaches::fixed(epistola_demo::BREACHES, &input)
+        } else {
+            Breaches::new(init.paths.cache.join("breaches.json"), setting("breaches").as_deref() != Some("off"), &input)
+        };
         let mut app = App {
             store: Rc::new(RefCell::new(init.store)),
             paths: init.paths,
@@ -295,6 +308,7 @@ impl Component for App {
             sort,
             only: Only::default(),
             logos,
+            breaches,
             open: None,
             options: Options::default(),
             body_error: None,
@@ -477,7 +491,14 @@ impl App {
                 self.navigate(w);
             }
             Msg::Dropped(ids, view) => self.dropped(w, root, ids, view)?,
-            Msg::LogoFound => self.queue_refresh(),
+            Msg::LogoFound => {
+                self.queue_refresh();
+                // Le message ouvert n'est réaffiché que s'il attendait ce logo.
+                if !w.reader.has_logo && let Some(m) = self.detail()? && self.logo(&m).is_some() {
+                    self.show_open(w)?;
+                }
+            }
+            Msg::BreachesChanged => self.show_open(w)?,
             Msg::Activate => match self.detail()? {
                 Some(m) if m.folder.role == Some(FolderRole::Drafts) => self.resume_draft(root, &m)?,
                 Some(_) => w.reader.grab(),
@@ -799,6 +820,7 @@ impl App {
             }
             Msg::ComposeStays => self.quitting = false,
             Msg::Tick => {
+                self.breaches.update();
                 let today = chrono::Local::now().date_naive();
                 if today != self.today {
                     self.today = today;
@@ -936,6 +958,8 @@ impl App {
             }
             Msg::SettingsChanged => {
                 self.logos.enabled.set(!self.demo && self.setting("logos", "on") == "on");
+                self.breaches.enabled.set(self.setting("breaches", "on") == "on");
+                self.breaches.update();
                 self.queue_refresh();
                 theme::apply(&self.setting("theme", "system"));
                 self.apply_density(w);
@@ -1093,6 +1117,10 @@ impl App {
         Ok(())
     }
 
+    fn logo(&self, m: &MessageDetail) -> Option<gtk::gdk::Texture> {
+        (!spoofed(m)).then(|| self.logos.get(m.row.from.domain())).flatten()
+    }
+
     fn show_open(&mut self, w: &mut Widgets) -> Outcome {
         if w.list.selected().len() > 1 {
             return Ok(());
@@ -1103,8 +1131,10 @@ impl App {
                 "never" => None,
                 mode => Some(mode == "auto"),
             };
-            let spoofed = m.row.authenticated == Some(false) || m.folder.role == Some(FolderRole::Spam);
-            let logo = (!spoofed).then(|| self.logos.get(m.row.from.domain())).flatten();
+            let logo = self.logo(&m);
+            // Un message usurpé ou écrit ici ne dit rien de la société nommée.
+            let received = !matches!(m.folder.role, Some(FolderRole::Sent | FolderRole::Drafts));
+            w.reader.breaches = if received && !spoofed(&m) { self.breaches.of_sender(m.row.from.domain()) } else { Vec::new() };
             w.reader.safety = self.store.borrow().safety(m.row.id)?;
             w.reader.show(&m, &thread, self.options, players, logo.as_ref(), self.body_error.as_deref());
         }

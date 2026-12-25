@@ -33,7 +33,7 @@ pub fn announces_one_click(raw: &[u8]) -> bool {
 }
 
 /// Un mail ne doit pas pouvoir viser une machine du réseau local.
-fn public_host(url: &str) -> bool {
+pub fn public_host(url: &str) -> bool {
     let authority = url.split("://").nth(1).unwrap_or("").split(['/', '?', '#']).next().unwrap_or("");
     let host = authority.rsplit('@').next().unwrap_or("").split(':').next().unwrap_or("").to_ascii_lowercase();
     let last = host.rsplit('.').next().unwrap_or("");

@@ -73,6 +73,18 @@ Clique sur un message pour l'ouvrir. Tes réponses et celles de ton correspondan
 
 **Détails**, à côté des destinataires, montre les adresses complètes, le dossier et l'identifiant du message.
 
+### Logo de la société
+
+Le logo de la société qui écrit s'affiche à côté du message, dans la liste et dans le message ouvert. Il est pris sur son propre site. Sans logo, une pastille de couleur porte ses initiales. Un message que le serveur dit usurpé, ou classé en Pourriel, ne montre jamais le logo.
+
+### Fuites de données
+
+Un bandeau en haut du message signale si la société qui écrit a déjà été victime d'une fuite de données. **Détails** donne la date, le nombre de comptes et les données exposées. Cela ne veut pas dire que ton adresse y figure.
+
+![Le bandeau d'une fuite de données](aide/fuite.webp)
+
+Les fuites viennent du catalogue public [Have I Been Pwned](https://haveibeenpwned.com). Seules celles qui sont confirmées sont montrées, et la société est reconnue à son adresse mail. L'absence de bandeau ne garantit donc pas qu'il n'y a jamais eu de fuite.
+
 ### Autres actions
 
 Le bouton « ⋮ » donne toutes les actions sur le message. Un clic droit dans la liste donne le même genre de menu.
@@ -382,6 +394,7 @@ Ouvre-les avec le bouton en bas de la colonne, ou `Ctrl+,`.
 - **Quand la fenêtre est fermée** : quitter, ou continuer à relever
 - **Vidéos YouTube et cartes** : affichées d'office, sur demande, ou jamais
 - **Logos des expéditeurs** : les afficher contacte le site de l'expéditeur
+- **Fuites de données des sociétés** : signalées ou non en haut des messages
 
 ![Suite de la page Général](aide/reglages2.webp)
 
@@ -404,7 +417,7 @@ Le courrier est dans `~/.local/share/epistola2` et `~/.cache/epistola2`. Les mot
 
 ### Ce qui sort de ton ordinateur
 
-Epistola parle à tes serveurs de mail, et n'envoie aucune statistique. Il contacte d'autres sites dans ces cas : logos des expéditeurs, vidéos et cartes, images que tu choisis d'afficher, désinscription que tu confirmes. Les deux premiers se coupent dans les réglages.
+Epistola parle à tes serveurs de mail, et n'envoie aucune statistique. Il contacte d'autres sites dans ces cas : logos des expéditeurs, catalogue des fuites de données, vidéos et cartes, images que tu choisis d'afficher, désinscription que tu confirmes. Les trois premiers se coupent dans les réglages. Le catalogue des fuites est téléchargé en entier une fois par jour : son site ne sait pas qui t'écrit.
 
 ## Raccourcis clavier
 

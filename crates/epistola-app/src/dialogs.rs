@@ -516,6 +516,9 @@ pub fn preferences(parent: &impl IsA<gtk::Widget>, store: &Shared, page_name: Op
     let logos = combo(store, sender, "Logos des expéditeurs", "logos", &[("on", "Affichés"), ("off", "Initiales seulement")], 0);
     logos.set_subtitle("Les afficher contacte le site de l'expéditeur");
     mail.add(&logos);
+    let breaches = combo(store, sender, "Fuites de données des sociétés", "breaches", &[("on", "Signalées"), ("off", "Non signalées")], 0);
+    breaches.set_subtitle("La liste vient de Have I Been Pwned, sans lui dire qui t'écrit");
+    mail.add(&breaches);
     page.add(&mail);
     let more = adw::PreferencesGroup::builder().title("Epistola").build();
     for (title, icon, msg) in [("Aide", "epistola-help-symbolic", Msg::Help), ("Raccourcis clavier", "input-keyboard-symbolic", Msg::Shortcuts), ("À propos et nouveautés", "help-about-symbolic", Msg::About)] {

@@ -32,6 +32,12 @@ const PROMO_HTML: &str = "<h2>Les offres du jour</h2><p>Sélection du jour : sto
 <p><img src=\"https://images.exemple.test/pixel.gif\" width=\"200\" height=\"80\" alt=\"bannière\"></p><p><a href=\"https://exemple.test/offres\">Voir les offres</a></p>\
 <script>document.body.innerHTML='script exécuté'</script>";
 
+/// Catalogue de fuites fictif, au format de Have I Been Pwned.
+pub const BREACHES: &str = r#"[
+{"Name":"BonsPlans","Title":"Bons Plans","Domain":"bonsplans.test","BreachDate":"2025-03-14","PwnCount":2450000,"DataClasses":["Email addresses","Names","Passwords","Phone numbers"],"IsVerified":true},
+{"Name":"BonsPlans2019","Title":"Bons Plans","Domain":"bonsplans.test","BreachDate":"2019-06-02","PwnCount":310000,"DataClasses":["Email addresses","Passwords"],"IsVerified":true}
+]"#;
+
 pub fn fill(store: &mut Store, dir: &std::path::Path) -> epistola_store::Result<()> {
     let mut accounts = Vec::new();
     let personal = store.add_signature("Personnelle", "Camille")?;
