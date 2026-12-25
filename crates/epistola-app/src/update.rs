@@ -77,13 +77,13 @@ pub fn latest_newer(releases: &Value, current: &str) -> Option<Release> {
     (compare(&best.version, current) == Ordering::Greater).then_some(best)
 }
 
-fn curl() -> Command {
+pub fn curl() -> Command {
     let mut c = Command::new("curl");
-    c.args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--user-agent", "epistola2-update"]);
+    c.args(["--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--user-agent", "epistola2"]);
     c
 }
 
-fn failure(what: &str, out: &std::process::Output) -> String {
+pub fn failure(what: &str, out: &std::process::Output) -> String {
     let detail = String::from_utf8_lossy(&out.stderr);
     let detail = detail.trim();
     if detail.is_empty() { what.to_owned() } else { format!("{what} : {detail}") }

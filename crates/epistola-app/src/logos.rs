@@ -10,11 +10,22 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime};
 use webkit6::soup::{self, prelude::*};
 
+/// Ce qu'une recherche a donné.
+enum Found {
+    Logo(gdk_pixbuf::Pixbuf),
+    /// Le site a répondu, sans logo utilisable.
+    Nothing,
+    /// Personne n'a répondu, peut-être faute de réseau : rien à retenir.
+    Silence,
+}
+
 const SIDE: i32 = 96;
 /// Place du logo dans sa pastille ronde.
 const LOGO: i32 = 62;
 const MAX_BYTES: usize = 512 * 1024;
 const RETRY: Duration = Duration::from_secs(7 * 86_400);
+/// Les fichiers « .none » d'avant alpha.16 ne comptent plus : la recherche trouve davantage.
+const NONE: &str = "rien";
 const AT_ONCE: usize = 4;
 
 /// Le logo du fournisseur ne dirait rien de la personne qui écrit.
@@ -24,6 +35,12 @@ const PERSONAL: &[&str] = &[
     "sfr.fr", "neuf.fr", "laposte.net", "bbox.fr", "numericable.fr", "proton.me", "protonmail.com", "pm.me", "tutanota.com", "tuta.io", "yandex.com",
     "yandex.ru", "mail.ru", "zoho.com", "ik.me", "etik.com", "ikmail.com", "skynet.be", "telenet.be", "bluewin.ch", "posteo.de", "mailbox.org", "fastmail.com",
 ];
+
+/// Adresse d'un fournisseur de mail, et non d'une société.
+pub fn is_personal(domain: &str) -> bool {
+    let domain = domain.to_lowercase();
+    PERSONAL.iter().any(|p| domain.strip_suffix(p).is_some_and(|rest| rest.is_empty() || rest.ends_with('.')))
+}
 
 pub struct Logos {
     session: soup::Session,
@@ -39,7 +56,16 @@ pub struct Logos {
 impl Logos {
     pub fn new(dir: PathBuf, enabled: bool, sender: &Sender<Msg>) -> Rc<Self> {
         let session = soup::Session::builder().timeout(6).user_agent("Mozilla/5.0").build();
-        Rc::new(Self { session, dir, known: RefCell::default(), queue: RefCell::default(), running: Cell::new(0), enabled: Cell::new(enabled), sender: sender.clone() })
+        let me = Rc::new(Self { session, dir, known: RefCell::default(), queue: RefCell::default(), running: Cell::new(0), enabled: Cell::new(enabled), sender: sender.clone() });
+        // De retour en ligne, les logos manqués sont cherchés de nouveau.
+        let weak = Rc::downgrade(&me);
+        gio::NetworkMonitor::default().connect_network_changed(move |_, available| {
+            if let Some(me) = weak.upgrade().filter(|_| available) {
+                me.known.borrow_mut().retain(|_, logo| logo.is_some());
+                me.sender.emit(Msg::LogoFound);
+            }
+        });
+        me
     }
 
     /// Logo déjà connu. Sinon il est cherché, et la liste sera prévenue.
@@ -49,14 +75,14 @@ impl Logos {
         }
         // Refuse aussi les adresses IP et les noms de machines du réseau local.
         let domain = soup::tld_get_base_domain(&domain.to_lowercase()).ok()?.to_string();
-        if PERSONAL.contains(&domain.as_str()) || !domain.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) {
+        if is_personal(&domain) || !domain.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) {
             return None;
         }
         if let Some(found) = self.known.borrow().get(&domain) {
             return found.clone();
         }
         let saved = gdk::Texture::from_filename(self.dir.join(format!("{domain}.png"))).ok();
-        let tried = self.dir.join(format!("{domain}.none")).metadata().and_then(|m| m.modified()).is_ok_and(|t| SystemTime::now().duration_since(t).is_ok_and(|age| age < RETRY));
+        let tried = self.dir.join(format!("{domain}.{NONE}")).metadata().and_then(|m| m.modified()).is_ok_and(|t| SystemTime::now().duration_since(t).is_ok_and(|age| age < RETRY));
         self.known.borrow_mut().insert(domain.clone(), saved.clone());
         if saved.is_none() && !tried {
             self.queue.borrow_mut().push_back(domain);
@@ -72,10 +98,10 @@ impl Logos {
             let me = self.clone();
             glib::spawn_future_local(async move {
                 let found = me.fetch(&domain).await;
-                if let Err(e) = me.keep(&domain, found.as_ref()) {
+                if let Err(e) = me.keep(&domain, &found) {
                     tracing::warn!("logo de {domain} non gardé : {e}");
                 }
-                if let Some(p) = found {
+                if let Found::Logo(p) = found {
                     me.known.borrow_mut().insert(domain, Some(gdk::Texture::for_pixbuf(&p)));
                     me.sender.emit(Msg::LogoFound);
                 }
@@ -85,36 +111,45 @@ impl Logos {
         }
     }
 
-    fn keep(&self, domain: &str, found: Option<&gdk_pixbuf::Pixbuf>) -> Result<(), Box<dyn std::error::Error>> {
+    fn keep(&self, domain: &str, found: &Found) -> Result<(), Box<dyn std::error::Error>> {
         std::fs::create_dir_all(&self.dir)?;
         let path = |ext: &str| -> PathBuf { Path::new(&self.dir).join(format!("{domain}.{ext}")) };
         match found {
-            Some(p) => p.savev(path("png"), "png", &[])?,
-            None => std::fs::write(path("none"), "")?,
+            Found::Logo(p) => p.savev(path("png"), "png", &[])?,
+            Found::Nothing => std::fs::write(path(NONE), "")?,
+            Found::Silence => {}
         }
         Ok(())
     }
 
-    async fn fetch(&self, domain: &str) -> Option<gdk_pixbuf::Pixbuf> {
+    async fn fetch(&self, domain: &str) -> Found {
         let mut urls: Vec<String> = bimi(domain).await.into_iter().collect();
-        if let Some((page, base)) = self.download(&format!("https://{domain}/"), false).await {
-            urls.extend(page_icons(&String::from_utf8_lossy(&page), &base));
-        }
-        urls.extend([format!("https://{domain}/apple-touch-icon.png"), format!("https://www.{domain}/apple-touch-icon.png"), format!("https://{domain}/favicon.ico")]);
-        for url in urls {
-            let Some((data, _)) = self.download(&url, true).await else { continue };
-            if let Some(p) = decode(&data).filter(|p| p.width() >= 32 && p.height() >= 32) {
-                return round_ready(&p);
+        // Un refus est aussi une réponse : inutile de redemander à chaque lancement.
+        let answered = Cell::new(!urls.is_empty());
+        // Certains sites ne répondent qu'avec « www. ».
+        for home in [format!("https://{domain}/"), format!("https://www.{domain}/")] {
+            if let Some((page, base)) = self.download(&home, false, &answered).await {
+                urls.extend(page_icons(&String::from_utf8_lossy(&page), &base));
+                break;
             }
         }
-        None
+        urls.extend([format!("https://{domain}/apple-touch-icon.png"), format!("https://www.{domain}/apple-touch-icon.png"), format!("https://{domain}/favicon.ico"), format!("https://www.{domain}/favicon.ico")]);
+        for url in urls {
+            let Some((data, _)) = self.download(&url, true, &answered).await else { continue };
+            if let Some(p) = decode(&data).and_then(|p| round_ready(&p)) {
+                return Found::Logo(p);
+            }
+        }
+        if answered.get() { Found::Nothing } else { Found::Silence }
     }
 
-    async fn download(&self, url: &str, image: bool) -> Option<(glib::Bytes, String)> {
+    async fn download(&self, url: &str, image: bool, answered: &Cell<bool>) -> Option<(glib::Bytes, String)> {
         let message = soup::Message::new("GET", url).ok()?;
         let bytes = self.session.send_and_read_future(&message, glib::Priority::LOW).await.ok()?;
+        answered.set(true);
         let kind = message.response_headers()?.content_type().map(|(s, _)| s.to_string());
-        let wanted = !image || kind.as_deref().is_none_or(|k| k.starts_with("image/") || k == "application/octet-stream");
+        // Beaucoup de serveurs annoncent mal leurs images. Seule une page d'erreur est écartée ici.
+        let wanted = !image || kind.as_deref() != Some("text/html");
         let ok = message.status() == soup::Status::Ok && !bytes.is_empty() && wanted && (!image || bytes.len() <= MAX_BYTES);
         let base = message.uri()?.to_str().to_string();
         ok.then_some((bytes, base))
@@ -148,7 +183,7 @@ fn page_icons(html: &str, base: &str) -> Vec<String> {
         let rel = attribute(tag, "rel").unwrap_or_default().to_ascii_lowercase();
         let Some(href) = attribute(tag, "href").filter(|_| rel.contains("icon") && !rel.contains("mask")) else { continue };
         let size = attribute(tag, "sizes").and_then(|s| s.split(['x', 'X']).next()?.parse().ok());
-        let size = size.unwrap_or(if href.to_ascii_lowercase().ends_with(".svg") { 1024 } else if rel.contains("apple") { 180 } else { 16 });
+        let size = size.unwrap_or(if href.to_ascii_lowercase().ends_with(".svg") { 1024 } else if rel.contains("apple") { 180 } else { 32 });
         if let Ok(url) = glib::Uri::resolve_relative(Some(base), &href.replace("&amp;", "&"), glib::UriFlags::NONE)
             && size >= 32 && url.starts_with("https://") {
                 found.push((size, url.to_string()));
@@ -160,7 +195,13 @@ fn page_icons(html: &str, base: &str) -> Vec<String> {
 
 fn decode(data: &glib::Bytes) -> Option<gdk_pixbuf::Pixbuf> {
     let stream = gio::MemoryInputStream::from_bytes(data);
-    gdk_pixbuf::Pixbuf::from_stream_at_scale(&stream, SIDE * 2, SIDE * 2, true, gio::Cancellable::NONE).ok()
+    let image = gdk_pixbuf::Pixbuf::from_stream_at_scale(&stream, SIDE * 2, SIDE * 2, true, gio::Cancellable::NONE).ok();
+    // GdkPixbuf ne lit pas toujours le WebP.
+    image.or_else(|| {
+        let pixels = image::load_from_memory(data).ok()?.thumbnail(SIDE as u32 * 2, SIDE as u32 * 2).into_rgba8();
+        let (w, h) = (pixels.width() as i32, pixels.height() as i32);
+        Some(gdk_pixbuf::Pixbuf::from_bytes(&glib::Bytes::from_owned(pixels.into_raw()), gdk_pixbuf::Colorspace::Rgb, true, 8, w, h, w * 4))
+    })
 }
 
 /// Logo centré sur un carré blanc, que la pastille arrondit.
@@ -175,11 +216,12 @@ fn round_ready(p: &gdk_pixbuf::Pixbuf) -> Option<gdk_pixbuf::Pixbuf> {
     Some(out)
 }
 
-/// Pastille d'un expéditeur : son logo, sinon ses initiales sur une couleur qui lui est propre.
+/// Pastille d'un expéditeur : son logo, sinon ses initiales, ou une silhouette, sur une couleur qui lui est propre.
 pub fn sender_avatar(name: &str, address: &str, logo: Option<&gdk::Texture>, size: i32) -> gtk::CenterBox {
     use crate::widgets::{initials, tint};
     let content: gtk::Widget = match logo {
         Some(t) => gtk::Image::builder().paintable(t).pixel_size(size).build().upcast(),
+        None if initials(name).is_empty() => gtk::Image::builder().icon_name("avatar-default-symbolic").pixel_size(size / 2).build().upcast(),
         None => gtk::Label::new(Some(&initials(name))).upcast(),
     };
     let w = gtk::CenterBox::builder().css_classes(["ep-avatar", "sender"]).center_widget(&content).overflow(gtk::Overflow::Hidden).valign(gtk::Align::Center).build();
@@ -193,11 +235,32 @@ pub fn sender_avatar(name: &str, address: &str, logo: Option<&gdk::Texture>, siz
 
 #[cfg(test)]
 mod tests {
-    use super::page_icons;
+    use super::{decode, is_personal, page_icons};
+    use relm4::gtk::glib;
 
     #[test]
     fn largest_declared_icon_comes_first() {
         let html = "<LINK rel=\"icon\" href=\"/petit.png\" sizes=\"16x16\"><link href='/a.png?x=1&amp;y=2' rel='apple-touch-icon'><link rel=icon sizes=512x512 href=//cdn.test/b.png><link rel=stylesheet href=x.css>";
         assert_eq!(page_icons(html, "https://www.x.test/fr/"), ["https://cdn.test/b.png", "https://www.x.test/a.png?x=1&y=2"]);
+    }
+
+    #[test]
+    fn an_icon_without_a_size_is_still_tried() {
+        assert_eq!(page_icons("<link rel=\"shortcut icon\" href=\"/logo.png\">", "https://x.test/"), ["https://x.test/logo.png"]);
+    }
+
+    #[test]
+    fn webp_logos_are_read() {
+        let mut data = Vec::new();
+        image::RgbaImage::from_pixel(300, 150, image::Rgba([200, 30, 30, 255])).write_to(&mut std::io::Cursor::new(&mut data), image::ImageFormat::WebP).unwrap();
+        let p = decode(&glib::Bytes::from_owned(data)).unwrap();
+        assert_eq!((p.width(), p.height()), (192, 96));
+        assert!(decode(&glib::Bytes::from_static(b"<html>")).is_none());
+    }
+
+    #[test]
+    fn mail_providers_are_not_companies() {
+        assert!(is_personal("Gmail.com") && is_personal("mail.orange.fr"));
+        assert!(!is_personal("notgmail.com") && !is_personal("exemple.test"));
     }
 }

@@ -3,6 +3,7 @@
 use crate::app::{Act, Msg};
 use crate::files;
 use crate::widgets::*;
+use epistola_core::breach::{self, Breach};
 use epistola_core::compose::{ReplyKind, format_addresses};
 use epistola_core::html::{RenderOptions, render};
 use epistola_core::media::{self, Media};
@@ -22,6 +23,7 @@ pub struct Options {
     pub force_text: bool,
     pub thread_open: bool,
     pub details: bool,
+    pub breach_details: bool,
     pub hide_invitation: bool,
     /// Pièce jointe ouverte sous le message.
     pub preview: Option<usize>,
@@ -45,6 +47,8 @@ pub struct Reader {
     /// Verdicts du message affiché, et état de l'antivirus.
     pub safety: Vec<Safety>,
     pub antivirus: Antivirus,
+    /// Fuites de données connues de la société qui écrit, la plus récente d'abord.
+    pub breaches: Vec<Breach>,
     sender: Sender<Msg>,
 }
 
@@ -83,7 +87,7 @@ impl Reader {
         content.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&page).build());
         content.append(&reply_bar);
         root.add_named(&content, Some("message"));
-        Self { root, content, many, reply, reply_bar, head, middle, media, playing: None, tail, web: None, safety: Vec::new(), antivirus: Antivirus::Unknown, sender: sender.clone() }
+        Self { root, content, many, reply, reply_bar, head, middle, media, playing: None, tail, web: None, safety: Vec::new(), antivirus: Antivirus::Unknown, breaches: Vec::new(), sender: sender.clone() }
     }
 
     /// Retire les lecteurs : le son s'arrête avec eux.
@@ -191,6 +195,7 @@ impl Reader {
             self.head.append(&l);
         }
         self.head.append(&gtk::Box::builder().css_classes(["ep-rule"]).build());
+        self.show_breaches(o);
 
         let received = !matches!(m.folder.role, Some(FolderRole::Sent | FolderRole::Drafts | FolderRole::Spam | FolderRole::Trash));
         let way = unsubscribe_way(m).filter(|_| received);
@@ -281,6 +286,48 @@ impl Reader {
         self.reply_bar.set_visible(can_reply);
         let target = if m.folder.role == Some(FolderRole::Sent) { m.row.to.first().unwrap_or(&m.row.from) } else { &m.row.from };
         self.reply.set_placeholder_text(Some(&format!("Répondre à {}…", target.display())));
+    }
+
+    /// Bandeau si la société qui écrit a subi une fuite de données.
+    fn show_breaches(&self, o: Options) {
+        const LISTED: usize = 5;
+        let (Some(last), s) = (self.breaches.first(), &self.sender) else { return };
+        let more = match self.breaches.len() {
+            1 => String::new(),
+            n => format!(" ({n} fuites connues)"),
+        };
+        let toggle = link_button(if o.breach_details { "Masquer" } else { "Détails" }, s, || Msg::Reading(|o| o.breach_details ^= true));
+        toggle.set_valign(gtk::Align::Start);
+        let b = banner("", &[toggle]);
+        if let Some(l) = b.first_child() {
+            b.remove(&l);
+        }
+        let icon = gtk::Image::builder().icon_name("epistola-threat-symbolic").pixel_size(16).valign(gtk::Align::Start).margin_top(3).margin_end(8).build();
+        let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).hexpand(true).valign(gtk::Align::Center).build();
+        let line = |text: &str, classes: &[&str]| {
+            let l = label(text, classes);
+            l.set_wrap(true);
+            texts.append(&l);
+        };
+        line(&format!("{} a été victime d'une fuite de données en {}{more}", last.title, last.month()), &[]);
+        if o.breach_details {
+            for b in self.breaches.iter().take(LISTED) {
+                let size = b.size().map_or(String::new(), |n| format!(" · {n}"));
+                line(&format!("{}{size}\nDonnées exposées : {}", b.month(), b.exposed()), &["meta"]);
+            }
+            if self.breaches.len() > LISTED {
+                line(&format!("Et {} plus anciennes", self.breaches.len() - LISTED), &["meta"]);
+            }
+            line("Ton adresse n'y figure pas forcément. Dans le doute, change le mot de passe utilisé sur ce site.", &[]);
+        }
+        let url = last.url();
+        let source = link_button(&format!("Source : {}", breach::SOURCE), s, move || Msg::OpenLink(url.clone()));
+        source.set_halign(gtk::Align::Start);
+        source.add_css_class("ep-source");
+        texts.append(&source);
+        b.prepend(&texts);
+        b.prepend(&icon);
+        self.head.append(&b);
     }
 
     /// Pièces jointes et invitation, rafraîchies seules quand l'antivirus a fini.

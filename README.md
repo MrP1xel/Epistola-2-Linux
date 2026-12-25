@@ -67,6 +67,7 @@ Le courrier est dans `~/.local/share/epistola2` et `~/.cache/epistola2`.
 - Dossiers et étiquettes : créer, renommer, supprimer, réordonner, masquer. Les doublons du type « Sent » et « Trash » rejoignent Envoyés et Corbeille.
 - Sélection multiple avec actions groupées, glisser-déposer vers un dossier ou une étiquette, tri et filtres de la liste
 - Logo de l'expéditeur dans la liste, pris sur son propre site. Un réglage permet de ne garder que ses initiales.
+- Bandeau en haut du message si la société qui écrit a été victime d'une fuite de données, d'après le catalogue de [Have I Been Pwned](https://haveibeenpwned.com) (CC BY 4.0), téléchargé en entier : le site ne sait pas qui t'écrit
 - Vidéos YouTube et cartes Google Maps affichées sous le message. `gstreamer1.0-libav` est nécessaire pour les vidéos. Les réglages permettent de ne les charger que sur demande.
 - Images distantes bloquées par défaut, HTML nettoyé, scripts coupés
 - Signatures : une globale ou une par compte, mise d'office dans le message, et changeable dans la fenêtre de rédaction
