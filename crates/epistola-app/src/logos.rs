@@ -54,7 +54,7 @@ fn base_domain(domain: &str) -> Option<String> {
         return None;
     }
     let starts = std::iter::once(0).chain(domain.match_indices('.').map(|(i, _)| i + 1));
-    let base = starts.map(|i| &domain[i..]).filter(|d| !soup::tld_domain_is_public_suffix(d)).last()?;
+    let base = starts.map(|i| &domain[i..]).filter(|d| !soup::tld_domain_is_public_suffix(d)).next_back()?;
     Some(base.to_owned())
 }
 
