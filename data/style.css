@@ -66,6 +66,7 @@
 .ep-row .info { color: @ep_muted; font-size: 11.5px; }
 /* Expéditeur, et sa case à cocher */
 .ep-avatar.sender { min-width: 0; min-height: 0; margin: 0; font-size: 13.5px; }
+.ep-avatar.logo { background: #fff; box-shadow: inset 0 0 0 1px @ep_line; }
 .ep-list > row:selected .ep-row .ep-avatar.sender label { color: #fff; }
 .ep-check { opacity: 0; background: @ep_list; border-radius: 999px; min-width: 38px; min-height: 38px; padding: 0; }
 .ep-check check { margin: 0 9px; min-width: 18px; min-height: 18px; -gtk-icon-size: 16px; border: 1.5px solid @ep_muted; border-radius: 6px; }

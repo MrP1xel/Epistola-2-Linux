@@ -223,6 +223,11 @@ pub struct Widgets {
 
 const PAGE: usize = 100;
 
+/// Message qui n'a pas droit au nom de la société qu'il affiche.
+fn spoofed(m: &MessageDetail) -> bool {
+    m.row.authenticated == Some(false) || m.folder.role == Some(FolderRole::Spam)
+}
+
 impl Component for App {
     type CommandOutput = ();
     type Input = Msg;
@@ -486,7 +491,13 @@ impl App {
                 self.navigate(w);
             }
             Msg::Dropped(ids, view) => self.dropped(w, root, ids, view)?,
-            Msg::LogoFound => self.queue_refresh(),
+            Msg::LogoFound => {
+                self.queue_refresh();
+                // Le message ouvert n'est réaffiché que s'il attendait ce logo.
+                if !w.reader.has_logo && let Some(m) = self.detail()? && self.logo(&m).is_some() {
+                    self.show_open(w)?;
+                }
+            }
             Msg::BreachesChanged => self.show_open(w)?,
             Msg::Activate => match self.detail()? {
                 Some(m) if m.folder.role == Some(FolderRole::Drafts) => self.resume_draft(root, &m)?,
@@ -1106,6 +1117,10 @@ impl App {
         Ok(())
     }
 
+    fn logo(&self, m: &MessageDetail) -> Option<gtk::gdk::Texture> {
+        (!spoofed(m)).then(|| self.logos.get(m.row.from.domain())).flatten()
+    }
+
     fn show_open(&mut self, w: &mut Widgets) -> Outcome {
         if w.list.selected().len() > 1 {
             return Ok(());
@@ -1116,11 +1131,10 @@ impl App {
                 "never" => None,
                 mode => Some(mode == "auto"),
             };
-            let spoofed = m.row.authenticated == Some(false) || m.folder.role == Some(FolderRole::Spam);
-            let logo = (!spoofed).then(|| self.logos.get(m.row.from.domain())).flatten();
+            let logo = self.logo(&m);
             // Un message usurpé ou écrit ici ne dit rien de la société nommée.
             let received = !matches!(m.folder.role, Some(FolderRole::Sent | FolderRole::Drafts));
-            w.reader.breaches = if received && !spoofed { self.breaches.of_sender(m.row.from.domain()) } else { Vec::new() };
+            w.reader.breaches = if received && !spoofed(&m) { self.breaches.of_sender(m.row.from.domain()) } else { Vec::new() };
             w.reader.safety = self.store.borrow().safety(m.row.id)?;
             w.reader.show(&m, &thread, self.options, players, logo.as_ref(), self.body_error.as_deref());
         }

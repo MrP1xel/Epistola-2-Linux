@@ -238,7 +238,9 @@ pub fn sender_avatar(name: &str, address: &str, logo: Option<&gdk::Texture>, siz
     };
     let w = gtk::CenterBox::builder().css_classes(["ep-avatar", "sender"]).center_widget(&content).overflow(gtk::Overflow::Hidden).valign(gtk::Align::Center).build();
     w.set_size_request(size, size);
-    if logo.is_none() {
+    if logo.is_some() {
+        w.add_css_class("logo");
+    } else {
         let hash = address.to_lowercase().bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ u32::from(b));
         tint(&w, crate::avatar::COLORS[hash as usize % crate::avatar::COLORS.len()]);
     }

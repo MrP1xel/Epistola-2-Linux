@@ -49,6 +49,8 @@ pub struct Reader {
     pub antivirus: Antivirus,
     /// Fuites de données connues de la société qui écrit, la plus récente d'abord.
     pub breaches: Vec<Breach>,
+    /// Le message affiché montre le logo de la société.
+    pub has_logo: bool,
     sender: Sender<Msg>,
 }
 
@@ -87,7 +89,7 @@ impl Reader {
         content.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&page).build());
         content.append(&reply_bar);
         root.add_named(&content, Some("message"));
-        Self { root, content, many, reply, reply_bar, head, middle, media, playing: None, tail, web: None, safety: Vec::new(), antivirus: Antivirus::Unknown, breaches: Vec::new(), sender: sender.clone() }
+        Self { root, content, many, reply, reply_bar, head, middle, media, playing: None, tail, web: None, safety: Vec::new(), antivirus: Antivirus::Unknown, breaches: Vec::new(), has_logo: false, sender: sender.clone() }
     }
 
     /// Retire les lecteurs : le son s'arrête avec eux.
@@ -132,6 +134,7 @@ impl Reader {
     /// `players` : charger les lecteurs tout de suite, sur demande, ou jamais.
     pub fn show(&mut self, m: &MessageDetail, thread: &[ThreadItem], o: Options, players: Option<bool>, logo: Option<&gdk::Texture>, error: Option<&str>) {
         let now = epistola_store::now();
+        self.has_logo = logo.is_some();
         for b in [&self.head, &self.middle, &self.tail] {
             clear(b);
         }
