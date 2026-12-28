@@ -33,7 +33,6 @@ pub struct Options {
 
 pub struct Reader {
     pub root: gtk::Stack,
-    content: gtk::Box,
     many: gtk::Label,
     pub reply: gtk::Entry,
     reply_bar: gtk::Box,
@@ -51,6 +50,9 @@ pub struct Reader {
     pub breaches: Vec<Breach>,
     /// Le message affiché montre le logo de la société.
     pub has_logo: bool,
+    /// Affiche les boutons d'action dans l'en-tête du message (panneau de droite) ;
+    /// la fenêtre indépendante les place dans sa barre rouge.
+    pub tools: bool,
     sender: Sender<Msg>,
 }
 
@@ -89,7 +91,7 @@ impl Reader {
         content.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&page).build());
         content.append(&reply_bar);
         root.add_named(&content, Some("message"));
-        Self { root, content, many, reply, reply_bar, head, middle, media, playing: None, tail, web: None, safety: Vec::new(), antivirus: Antivirus::Unknown, breaches: Vec::new(), has_logo: false, sender: sender.clone() }
+        Self { root, many, reply, reply_bar, head, middle, media, playing: None, tail, web: None, safety: Vec::new(), antivirus: Antivirus::Unknown, breaches: Vec::new(), has_logo: false, tools: true, sender: sender.clone() }
     }
 
     /// Retire les lecteurs : le son s'arrête avec eux.
@@ -167,13 +169,15 @@ impl Reader {
         meta.append(&details);
         who.append(&meta);
         line.append(&who);
-        let tools = gtk::Box::builder().spacing(4).build();
-        tools.append(&icon_button("mail-reply-sender-symbolic", "Répondre (Ctrl+R)", s, || Msg::Reply(ReplyKind::Sender)));
-        tools.append(&icon_button("mail-forward-symbolic", "Transférer (Ctrl+L)", s, || Msg::Reply(ReplyKind::Forward)));
-        tools.append(&icon_button("epistola-flag-symbolic", if m.row.is_flagged { "Ne plus signaler (F)" } else { "Signaler (F)" }, s, || Msg::Act(Act::ToggleFlag)));
-        tools.append(&icon_button("mail-unread-symbolic", "Marquer non lu (U)", s, || Msg::Act(Act::ToggleRead)));
-        tools.append(&self.menu(m, o));
-        line.append(&tools);
+        if self.tools {
+            let tools = gtk::Box::builder().spacing(4).build();
+            tools.append(&icon_button("mail-reply-sender-symbolic", "Répondre (Ctrl+R)", s, || Msg::Reply(ReplyKind::Sender)));
+            tools.append(&icon_button("mail-forward-symbolic", "Transférer (Ctrl+L)", s, || Msg::Reply(ReplyKind::Forward)));
+            tools.append(&icon_button("epistola-flag-symbolic", if m.row.is_flagged { "Ne plus signaler (F)" } else { "Signaler (F)" }, s, || Msg::Act(Act::ToggleFlag)));
+            tools.append(&icon_button("mail-unread-symbolic", "Marquer non lu (U)", s, || Msg::Act(Act::ToggleRead)));
+            tools.append(&self.menu(m, o));
+            line.append(&tools);
+        }
         self.head.append(&line);
         if o.details {
             let mut lines = vec![format!("De : {}", format_addresses(std::slice::from_ref(&m.row.from))), format!("À : {}", format_addresses(&m.row.to))];
@@ -400,17 +404,7 @@ impl Reader {
     }
 
     fn menu(&self, m: &MessageDetail, o: Options) -> gtk::MenuButton {
-        let menu = gio::Menu::new();
-        let reading = gio::Menu::new();
-        if m.html.is_some() {
-            reading.append(Some(if o.force_text { "Afficher la version HTML" } else { "Afficher la version texte" }), Some("win.toggle-text"));
-            reading.append(Some(if o.original { "Adapter au thème sombre" } else { "Voir l'original" }), Some("win.toggle-original"));
-        }
-        if m.eml_path.is_some() {
-            reading.append(Some("Afficher la source"), Some("win.show-source"));
-        }
-        menu.append_section(None, &reading);
-        menu.append_section(None, &message_menu(m.folder.role));
+        let menu = header_menu(m, o);
         gtk::MenuButton::builder().icon_name("view-more-symbolic").menu_model(&menu).css_classes(["ep-icon"]).valign(gtk::Align::Center).tooltip_text("Autres actions").build()
     }
 
@@ -552,10 +546,6 @@ impl Reader {
     pub fn clear_reply(&self) {
         self.reply.set_text("");
     }
-
-    pub fn grab(&self) {
-        self.content.child_focus(gtk::DirectionType::TabForward);
-    }
 }
 
 /// Moyen de quitter la liste. Rien pour un expéditeur que le serveur dit usurpé.
@@ -563,6 +553,22 @@ pub fn unsubscribe_way(m: &MessageDetail) -> Option<unsubscribe::Way> {
     let header = m.list_unsubscribe.as_deref().filter(|_| m.row.authenticated != Some(false))?;
     let one_click = m.eml_path.as_ref().and_then(|p| std::fs::read(p).ok()).is_some_and(|raw| unsubscribe::announces_one_click(&raw));
     unsubscribe::parse(header, one_click)
+}
+
+/// Menu complet d'un message : lecture (texte, original, source) puis toutes les actions.
+pub fn header_menu(m: &MessageDetail, o: Options) -> gio::Menu {
+    let menu = gio::Menu::new();
+    let reading = gio::Menu::new();
+    if m.html.is_some() {
+        reading.append(Some(if o.force_text { "Afficher la version HTML" } else { "Afficher la version texte" }), Some("win.toggle-text"));
+        reading.append(Some(if o.original { "Adapter au thème sombre" } else { "Voir l'original" }), Some("win.toggle-original"));
+    }
+    if m.eml_path.is_some() {
+        reading.append(Some("Afficher la source"), Some("win.show-source"));
+    }
+    menu.append_section(None, &reading);
+    menu.append_section(None, &message_menu(m.folder.role));
+    menu
 }
 
 /// Actions communes au menu ⋮ et au clic droit.

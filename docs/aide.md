@@ -5,7 +5,7 @@ Les captures montrent des messages inventés.
 
 ## Premiers pas
 
-Epistola réunit plusieurs boîtes mail dans une seule fenêtre. À gauche, tes comptes et tes dossiers. Au milieu, la liste des messages. À droite, le message ouvert.
+Epistola réunit plusieurs boîtes mail dans une seule fenêtre. À gauche, tes comptes et tes dossiers. Au milieu, la liste des messages. À droite, le message ouvert. Un double-clic sur un message l'ouvre aussi dans sa propre fenêtre, qui peut rester à côté.
 
 ![La fenêtre principale](aide/accueil.webp)
 
@@ -55,7 +55,7 @@ Elles rassemblent des messages sans les déplacer : Aujourd'hui, Non lus, Colis,
 
 ### Largeur des panneaux
 
-Glisse la séparation entre la liste et le message pour changer leur largeur. Sans message ouvert, la liste occupe toute la place.
+Glisse la séparation entre la liste et le message pour changer leur largeur. Sans message ouvert, la liste occupe toute la place. Un double-clic sur un message l'ouvre dans une fenêtre à part, à la même apparence que la rédaction d'un mail.
 
 ### Thème sombre
 
@@ -65,7 +65,7 @@ Epistola suit le thème du système. Tu peux imposer le clair ou le sombre dans 
 
 ## Lire un message
 
-Clique sur un message pour l'ouvrir. Tes réponses et celles de ton correspondant sont réunies : **Afficher le fil** montre les messages précédents.
+Clique sur un message dans la liste : il s'affiche à droite. Double-clique dessus pour l'ouvrir en entier dans une nouvelle fenêtre indépendante ; tu peux en ouvrir plusieurs à la fois. Dans cette fenêtre, les actions sont dans la barre rouge en haut : répondre, répondre à tous, transférer, archiver, supprimer, classer en pourriel, signaler, marquer non lu, rappeler, déplacer et étiqueter ; le menu ⋮ rassemble toutes les autres options. Tes réponses et celles de ton correspondant sont réunies : **Afficher le fil** montre les messages précédents.
 
 ![Un message ouvert](aide/lecture.webp)
 

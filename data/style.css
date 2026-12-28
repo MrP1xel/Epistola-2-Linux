@@ -148,11 +148,15 @@
 .ep-compose-window { border-radius: 14px; box-shadow: 0 0 0 1px rgba(0,0,0,.35), 0 14px 44px 8px rgba(0,0,0,.45); }
 .ep-compose { background: @ep_paper; color: @ep_text; border: 2px solid @ep_wax; border-radius: 14px; }
 .ep-compose-window.maximized .ep-compose { border: none; border-radius: 0; }
+/* Lecture dans une fenêtre à part : même cadre que la rédaction, sans fond intérieur. */
+.ep-compose .ep-reader { background: none; }
 .ep-compose-bar { background: @ep_wax; color: @ep_on_wax; min-height: 54px; box-shadow: none; }
 .ep-compose-bar:backdrop { background: shade(@ep_wax, .82); }
 .ep-compose-bar .title { font-size: 16px; }
 .ep-compose-bar button { color: @ep_on_wax; }
 .ep-compose-bar button:hover { background: rgba(255,255,255,.16); }
+.ep-compose-bar .ep-icon image { color: @ep_on_wax; }
+.ep-compose-bar .ep-icon:hover { background: rgba(255,255,255,.16); }
 .ep-compose-bar windowcontrols button image { background: rgba(255,255,255,.18); color: @ep_on_wax; }
 .ep-compose-bar .ep-send { background: @ep_on_wax; color: #8E231C; }
 .ep-compose-bar .ep-send:hover { background: #fff; }

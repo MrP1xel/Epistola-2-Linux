@@ -14,6 +14,7 @@ mod later;
 mod list;
 mod logos;
 mod media;
+mod message_window;
 mod reader;
 mod sidebar;
 mod theme;

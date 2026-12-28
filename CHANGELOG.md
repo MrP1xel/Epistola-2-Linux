@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.0.0-alpha.17 · 28 décembre 2026
+
+- Un double-clic sur un message de la liste l'ouvre dans une fenêtre indépendante, à la même apparence que la fenêtre de rédaction : cadre rouge cire, barre rouge en haut et contenu sur papier
+- Le clic simple continue d'afficher le message dans le panneau de droite ; le panneau et sa séparation réglable restent en place
+- Toutes les actions du message sont dans la barre rouge de la fenêtre : répondre, répondre à tous, transférer, archiver, corbeille, indésirable, signaler, lu / non lu, rappeler, déplacer, étiqueter, et un menu ⋮ pour les autres options (classement, VIP, version texte ou HTML, original, source, suppression définitive selon le dossier)
+- Plusieurs fenêtres de lecture peuvent rester ouvertes en même temps à côté de la liste ; elles se mettent à jour avec l'antivirus, les pièces jointes, les logos et le thème sombre
+
 ## 2.0.0-alpha.16 · 25 décembre 2026
 
 - Un bandeau en haut du message signale si la société qui écrit a été victime d'une fuite de données, d'après Have I Been Pwned

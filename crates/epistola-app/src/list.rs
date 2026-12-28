@@ -144,6 +144,23 @@ impl MessageList {
         view.update_property(&[gtk::accessible::Property::Label("Messages")]);
         let s = sender.clone();
         view.connect_activate(move |_, _| s.emit(Msg::Activate));
+        // Sur la vue elle-même : le double-clic survit au redessin d'une ligne qui vient d'être lue.
+        let open = gtk::GestureClick::builder().button(gdk::BUTTON_PRIMARY).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let (sel, s, selecting) = (selection.clone(), sender.clone(), select.clone());
+        open.connect_pressed(move |g, n_press, _, _| {
+            if n_press != 2 || selecting.is_active() {
+                return;
+            }
+            let mods = g.current_event_state() & (gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK | gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK);
+            if !mods.is_empty() {
+                return;
+            }
+            // Le premier clic a déjà sélectionné la ligne ; on ouvre celle-là.
+            if let [id] = ids(&sel).as_slice() {
+                s.emit(Msg::OpenWindow(*id));
+            }
+        });
+        view.add_controller(open);
 
         let quiet = Rc::new(Cell::new(false));
         let (s, q) = (sender.clone(), quiet.clone());

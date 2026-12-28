@@ -3,6 +3,7 @@
 use crate::list::MessageList;
 use crate::breaches::Breaches;
 use crate::logos::Logos;
+use crate::message_window::MessageWindow;
 use crate::reader::{Options, Reader, message_menu};
 use crate::sidebar::{Sidebar, updated};
 use crate::widgets::*;
@@ -109,6 +110,11 @@ pub enum Msg {
     HoverLink(Option<String>),
     ContextMenu(gtk::Widget, f64, f64),
     OpenMessage(MessageId),
+    /// Ouvre le message dans sa propre fenêtre (clic dans la liste, touche Entrée).
+    OpenWindow(MessageId),
+    /// Message émis par le lecteur d'une fenêtre de message.
+    Window(i64, Box<Msg>),
+    WindowClosed(i64),
     New,
     Reply(ReplyKind),
     ExpandReply,
@@ -205,6 +211,9 @@ pub struct App {
     demo: bool,
     refresh_queued: bool,
     quitting: bool,
+    /// Fenêtres de lecture indépendantes, par identifiant de fenêtre.
+    windows: HashMap<i64, MessageWindow>,
+    window_seq: i64,
     sender: Sender<Msg>,
 }
 
@@ -317,6 +326,8 @@ impl Component for App {
             demo: init.demo,
             refresh_queued: false,
             quitting: false,
+            windows: HashMap::new(),
+            window_seq: 1,
             sender: input.clone(),
         };
 
@@ -493,17 +504,24 @@ impl App {
             Msg::Dropped(ids, view) => self.dropped(w, root, ids, view)?,
             Msg::LogoFound => {
                 self.queue_refresh();
-                // Le message ouvert n'est réaffiché que s'il attendait ce logo.
+                // Le message ouvert à droite n'est réaffiché que s'il attendait ce logo.
                 if !w.reader.has_logo && let Some(m) = self.detail()? && self.logo(&m).is_some() {
                     self.show_open(w)?;
                 }
+                // Les fenêtres de lecture n'attendent que le logo de leur expéditeur.
+                self.refresh_logo_windows()?;
             }
-            Msg::BreachesChanged => self.show_open(w)?,
-            Msg::Activate => match self.detail()? {
-                Some(m) if m.folder.role == Some(FolderRole::Drafts) => self.resume_draft(root, &m)?,
-                Some(_) => w.reader.grab(),
-                None => {}
-            },
+            Msg::BreachesChanged => {
+                self.show_open(w)?;
+                self.refresh_all_windows()?;
+            }
+            Msg::Activate => {
+                // Entrée ne crée pas de fenêtre : le message est déjà à droite ; seul un brouillon s'ouvre.
+                if let Some(m) = self.detail()?
+                    && m.folder.role == Some(FolderRole::Drafts) {
+                        self.resume_draft(root, &m)?;
+                    }
+            }
             Msg::Step(n) => {
                 if let Some(id) = w.list.relative(n) {
                     w.list.select(&[id]);
@@ -535,12 +553,24 @@ impl App {
             Msg::Reading(change) => {
                 change(&mut self.options);
                 self.show_open(w)?;
+                // Le même message dans une fenêtre suit le changement ; le thème sombre les redessine toutes.
+                if let Some(id) = self.open {
+                    for win in self.windows.values_mut().filter(|win| win.id == id) {
+                        change(&mut win.options);
+                    }
+                }
+                self.refresh_all_windows()?;
             }
             Msg::AlwaysImages => {
                 if let Some(m) = self.detail()? {
                     self.store.borrow().set_setting(&format!("images:{}", m.row.from.addr.to_lowercase()), "1")?;
                     self.options.images = true;
                     self.show_open(w)?;
+                    for win in self.windows.values_mut().filter(|win| win.id == m.row.id) {
+                        win.options.images = true;
+                        win.dirty = true;
+                    }
+                    self.refresh_windows(&[m.row.id])?;
                 }
             }
             Msg::RetryBody => {
@@ -632,12 +662,18 @@ impl App {
             Msg::UnsubscribeBy(id, way) => self.unsubscribe(root, id, way)?,
             Msg::Unsubscribed(id) => {
                 let from = self.store.borrow().message(id)?.row.from;
-                self.store.borrow().set_setting(&format!("unsubscribed:{}", from.addr.to_lowercase()), &now().to_string())?;
+                let at = now();
+                self.store.borrow().set_setting(&format!("unsubscribed:{}", from.addr.to_lowercase()), &at.to_string())?;
                 self.toast(w, &format!("Désinscription demandée à {}", from.display()));
                 if self.open == Some(id) {
-                    self.options.unsubscribed = Some(now());
+                    self.options.unsubscribed = Some(at);
                     self.show_open(w)?;
                 }
+                for win in self.windows.values_mut().filter(|win| win.id == id) {
+                    win.options.unsubscribed = Some(at);
+                    win.dirty = true;
+                }
+                self.refresh_windows(&[id])?;
             }
             Msg::OpenLink(uri) => self.open_link(root, &uri),
             Msg::HoverLink(uri) => self.set_status(w, uri.as_deref()),
@@ -668,6 +704,34 @@ impl App {
                 w.list.select(&[id]);
                 w.list.reveal(id);
                 self.selection(w, &[id])?;
+            }
+            Msg::OpenWindow(id) => self.open_window(w, root, id)?,
+            Msg::Window(key, inner) => {
+                let Some(mut win) = self.windows.remove(&key) else { return Ok(()) };
+                match self.window_message(w, root, key, &mut win, *inner) {
+                    Ok(true) => {
+                        self.windows.insert(key, win);
+                        let dirty = self.windows.get(&key).is_some_and(|w| w.dirty);
+                        if dirty {
+                            if let Some(w) = self.windows.get_mut(&key) {
+                                w.dirty = false;
+                            }
+                            self.render_window(key)?;
+                        }
+                    }
+                    Ok(false) => win.window.close(),
+                    Err(e) => {
+                        tracing::error!("{e}");
+                        win.toast(&e.to_string());
+                        self.windows.insert(key, win);
+                    }
+                }
+            }
+            Msg::WindowClosed(key) => {
+                self.windows.remove(&key);
+                if self.quitting {
+                    self.sender.emit(Msg::ComposeClosed);
+                }
             }
 
             Msg::New => {
@@ -964,6 +1028,7 @@ impl App {
                 theme::apply(&self.setting("theme", "system"));
                 self.apply_density(w);
                 self.show_open(w)?;
+                self.refresh_all_windows()?;
             }
             Msg::Toast(t) => self.toast(w, &t),
         }
@@ -1117,10 +1182,24 @@ impl App {
         Ok(())
     }
 
+    /// Options de lecture d'un message : images de confiance, désinscription déjà demandée.
+    fn options_for(&self, m: &MessageDetail) -> Result<Options, epistola_sync::Error> {
+        let spam = m.folder.role == Some(FolderRole::Spam);
+        let trusted = !spam && self.setting(&format!("images:{}", m.row.from.addr.to_lowercase()), "") == "1";
+        let unsubscribed = self.store.borrow().setting(&format!("unsubscribed:{}", m.row.from.addr.to_lowercase()))?.and_then(|t| t.parse().ok());
+        Ok(Options { images: trusted, unsubscribed, ..Options::default() })
+    }
+
+    fn window_title(m: &MessageDetail) -> String {
+        let subject = if m.row.subject.is_empty() { "(sans objet)" } else { &m.row.subject };
+        format!("{} — {subject}", m.row.from.display())
+    }
+
     fn logo(&self, m: &MessageDetail) -> Option<gtk::gdk::Texture> {
         (!spoofed(m)).then(|| self.logos.get(m.row.from.domain())).flatten()
     }
 
+    /// Affiche le message sélectionné dans le panneau de droite.
     fn show_open(&mut self, w: &mut Widgets) -> Outcome {
         if w.list.selected().len() > 1 {
             return Ok(());
@@ -1137,6 +1216,114 @@ impl App {
             w.reader.breaches = if received && !spoofed(&m) { self.breaches.of_sender(m.row.from.domain()) } else { Vec::new() };
             w.reader.safety = self.store.borrow().safety(m.row.id)?;
             w.reader.show(&m, &thread, self.options, players, logo.as_ref(), self.body_error.as_deref());
+        }
+        Ok(())
+    }
+
+    /// Ouvre le message dans une fenêtre indépendante, ou ramène celle qui l'affiche déjà.
+    fn open_window(&mut self, w: &mut Widgets, root: &adw::ApplicationWindow, id: MessageId) -> Outcome {
+        if let Some(win) = self.windows.values().find(|win| win.id == id) {
+            win.window.present();
+            return Ok(());
+        }
+        let m = self.message(id)?;
+        if m.folder.role == Some(FolderRole::Drafts) {
+            return self.resume_draft(root, &m);
+        }
+        let key = self.window_seq;
+        self.window_seq += 1;
+        let (tx, rx) = relm4::channel::<Msg>();
+        let app_sender = self.sender.clone();
+        // Chaque geste de la fenêtre revient à l'application, avec sa clé.
+        relm4::spawn_local(async move {
+            while let Some(msg) = rx.recv().await {
+                app_sender.emit(Msg::Window(key, Box::new(msg)));
+            }
+        });
+        let subject = if m.row.subject.is_empty() { "(sans objet)" } else { &m.row.subject };
+        let application = root.application().expect("application GTK");
+        let mut win = MessageWindow::new(&application, key, id, subject, &tx, &self.sender);
+        win.options = self.options_for(&m)?;
+        let title = Self::window_title(&m);
+        win.window.set_title(Some(&title));
+        win.title.set_label(subject);
+        win.title.set_tooltip_text(Some(subject));
+        self.windows.insert(key, win);
+        self.render_window(key)?;
+        if let Some(win) = self.windows.get(&key) {
+            win.window.present();
+        }
+        self.fetch_body(&m);
+        // Le clic dans la liste marque aussi le message comme lu.
+        let spam = m.folder.role == Some(FolderRole::Spam);
+        if !m.row.is_read && !spam && self.store.borrow().message(id).is_ok_and(|x| !x.row.is_read) {
+            self.store.borrow_mut().apply(&[id], &Action::SetRead(true))?;
+            self.push();
+            self.refresh(w);
+        }
+        Ok(())
+    }
+
+    /// Redessine une fenêtre de lecture à partir de la base.
+    fn render_window(&mut self, key: i64) -> Outcome {
+        let Some(win) = self.windows.get(&key) else { return Ok(()) };
+        let (id, options, error) = (win.id, win.options, win.body_error.clone());
+        let m = self.message(id)?;
+        let thread = self.store.borrow().thread(&m)?;
+        let players = match self.setting("players", "auto").as_str() {
+            "never" => None,
+            mode => Some(mode == "auto"),
+        };
+        let logo = self.logo(&m);
+        let received = !matches!(m.folder.role, Some(FolderRole::Sent | FolderRole::Drafts));
+        let breaches = if received && !spoofed(&m) { self.breaches.of_sender(m.row.from.domain()) } else { Vec::new() };
+        let safety = self.store.borrow().safety(m.row.id)?;
+        let antivirus = self.antivirus;
+        let title = Self::window_title(&m);
+        let subject = if m.row.subject.is_empty() { "(sans objet)" } else { m.row.subject.as_str() };
+        let menu = crate::reader::header_menu(&m, options);
+        let Some(win) = self.windows.get_mut(&key) else { return Ok(()) };
+        win.title.set_label(subject);
+        win.title.set_tooltip_text(Some(subject));
+        win.window.set_title(Some(&title));
+        win.menu.set_menu_model(Some(&menu));
+        win.reader.antivirus = antivirus;
+        win.reader.breaches = breaches;
+        win.reader.safety = safety;
+        win.reader.show(&m, &thread, options, players, logo.as_ref(), error.as_deref());
+        Ok(())
+    }
+
+    fn refresh_all_windows(&mut self) -> Outcome {
+        let keys: Vec<i64> = self.windows.keys().copied().collect();
+        for key in keys {
+            self.render_window(key)?;
+        }
+        Ok(())
+    }
+
+    fn refresh_windows(&mut self, ids: &[MessageId]) -> Outcome {
+        let keys: Vec<i64> = self.windows.iter().filter(|(_, win)| ids.contains(&win.id)).map(|(key, _)| *key).collect();
+        for key in keys {
+            let Some(id) = self.windows.get(&key).map(|win| win.id) else { continue };
+            if self.store.borrow().message(id).is_ok() {
+                self.render_window(key)?;
+            } else if let Some(win) = self.windows.remove(&key) {
+                win.window.close();
+            }
+        }
+        Ok(())
+    }
+
+    /// Seules les fenêtres qui attendaient le logo de leur expéditeur sont réaffichées.
+    fn refresh_logo_windows(&mut self) -> Outcome {
+        let keys: Vec<i64> = self.windows.iter().filter(|(_, win)| !win.reader.has_logo).map(|(key, _)| *key).collect();
+        for key in keys {
+            let Some(id) = self.windows.get(&key).map(|win| win.id) else { continue };
+            let m = self.message(id)?;
+            if self.logo(&m).is_some() {
+                self.render_window(key)?;
+            }
         }
         Ok(())
     }
@@ -1163,6 +1350,17 @@ impl App {
                 update(state);
             }
             self.show_files(w)?;
+            let keys: Vec<i64> = self.windows.keys().copied().collect();
+            for key in keys {
+                let Some(id) = self.windows.get(&key).map(|win| win.id) else { continue };
+                let Some(m) = self.message(id).ok().filter(|m| m.body_state == "cached") else { continue };
+                let safety = self.store.borrow().safety(id)?;
+                if let Some(win) = self.windows.get_mut(&key) {
+                    win.reader.antivirus = state;
+                    win.reader.safety = safety;
+                    win.reader.show_files(&m, win.options);
+                }
+            }
         }
         Ok(())
     }
@@ -1171,6 +1369,17 @@ impl App {
         if w.list.selected().len() <= 1 && let Some(m) = self.detail()?.filter(|m| m.body_state == "cached") {
             w.reader.safety = self.store.borrow().safety(m.row.id)?;
             w.reader.show_files(&m, self.options);
+        }
+        Ok(())
+    }
+
+    /// L'antivirus vient de finir un message : seules ses pièces jointes changent.
+    fn refresh_scanned_windows(&mut self, id: MessageId) -> Outcome {
+        let safety = self.store.borrow().safety(id)?;
+        let Some(m) = self.message(id).ok().filter(|m| m.body_state == "cached") else { return Ok(()) };
+        for win in self.windows.values_mut().filter(|win| win.id == id) {
+            win.reader.safety = safety.clone();
+            win.reader.show_files(&m, win.options);
         }
         Ok(())
     }
@@ -1227,6 +1436,294 @@ impl App {
         let a = m.attachments.iter().find(|a| a.part == part).ok_or_else(missing)?;
         let raw = std::fs::read(m.eml_path.as_ref().ok_or_else(missing)?)?;
         Ok((mime::safe_filename(&a.filename), mime::attachment_bytes(&raw, part).ok_or_else(missing)?))
+    }
+
+    // --- Fenêtres de lecture indépendantes ---------------------------------
+
+    fn window_allowed(&mut self, win: &MessageWindow, key: i64, id: MessageId, part: usize, open: bool, then: Msg) -> Result<bool, epistola_sync::Error> {
+        if self.unscanned(id, &[part])?.is_some() {
+            self.window_scan_first(win, key, id, part, then);
+            return Ok(false);
+        }
+        let safety = self.store.borrow().safety(id)?.into_iter().find(|s| s.part == part).unwrap_or_default();
+        let accepted = self.cleared.remove(&(id, part));
+        let ask = |title: &str, body: &str, action: &str| {
+            dialogs::confirm(&win.window, title, body, action, &win.sender, move || Msg::Cleared(id, part, Box::new(then.clone())));
+        };
+        if let Some(virus) = safety.threat().filter(|_| !accepted) {
+            ask("Ouvrir un fichier infecté ?", &format!("ClamAV y a reconnu {virus}. Continue seulement si tu es certain que c'est une fausse alerte."), "Ouvrir quand même");
+            return Ok(false);
+        }
+        if open && !accepted && !safety.warnings.is_empty() {
+            ask("Ouvrir ce fichier ?", &format!("{}.\n\nOuvre-le seulement si tu attendais ce fichier de cet expéditeur.", safety.warnings.join(".\n")), "Ouvrir");
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    fn window_scan_first(&self, win: &MessageWindow, key: i64, id: MessageId, part: usize, then: Msg) {
+        win.toast("Analyse du fichier avant de continuer…");
+        let s = self.sender.clone();
+        let sender = win.sender.clone();
+        let store = self.store.borrow().reopen();
+        glib::spawn_future_local(async move {
+            let done = gio::spawn_blocking(move || epistola_sync::scan_message(&store?, id)).await;
+            if !matches!(done, Ok(Ok(()))) {
+                sender.emit(Msg::Toast("L'antivirus ne répond pas, ce fichier n'est pas analysé".into()));
+            }
+            s.emit(Msg::Sync(SyncEvent::Scanned(id)));
+            sender.emit(if matches!(done, Ok(Ok(()))) { then } else { Msg::Cleared(id, part, Box::new(then)) });
+        });
+        let _ = key;
+    }
+
+    fn window_send(&mut self, win: &MessageWindow, account: AccountId, draft: Draft, mut draft_id: Option<String>, at: Option<i64>) -> Outcome {
+        let undo: i64 = self.setting("undo_send", "5").parse().unwrap_or(5);
+        let delay = at.map_or(undo, |t| (t - now()).max(undo));
+        let pending = epistola_sync::queue_send(&mut self.store.borrow_mut(), &self.paths.outbox(), account, &draft, draft_id.clone(), delay)?;
+        if at.is_some() && let Some(id) = draft_id.take() {
+            epistola_sync::discard_draft(&mut self.store.borrow_mut(), account, &id)?;
+        }
+        self.push();
+        let to = draft.to.first().or(draft.cc.first()).or(draft.bcc.first()).map(|a| format_addresses(std::slice::from_ref(a))).unwrap_or_default();
+        let text = at.map_or_else(|| format!("Message pour {to} en cours d'envoi"), |t| format!("Message pour {to} programmé : {}", text::full_time(t, now())));
+        let delay = if at.is_some() { 8 } else { delay };
+        self.queue_refresh();
+        if delay > 0 {
+            let toast = adw::Toast::builder().title(glib::markup_escape_text(&text)).button_label("Annuler").timeout(delay as u32).build();
+            let s = self.sender.clone();
+            let draft = Box::new(draft);
+            toast.connect_button_clicked(move |_| s.emit(Msg::UndoSend { pending, account, draft: draft.clone(), draft_id: draft_id.clone() }));
+            win.toasts.add_toast(toast);
+        } else {
+            win.toast(&text);
+        }
+        Ok(())
+    }
+
+    fn window_act(&mut self, w: &mut Widgets, win: &mut MessageWindow, act: Act) -> Result<bool, epistola_sync::Error> {
+        let id = win.id;
+        let m = self.message(id)?;
+        let (action, text, close) = match act {
+            Act::Archive => (Action::Move(Target::Archive), "Message archivé".to_owned(), true),
+            Act::Trash => (Action::Move(Target::Trash), "Message mis à la corbeille".to_owned(), true),
+            Act::Spam => (Action::Move(Target::Spam), "Message classé en Pourriel".to_owned(), true),
+            Act::Quarantine => (Action::Move(Target::Spam), "Message mis en quarantaine".to_owned(), true),
+            Act::NotSpam => (Action::Move(Target::Inbox), "Message remis en réception".to_owned(), true),
+            Act::MoveTo(folder) => (Action::Move(Target::Folder(folder)), "Message déplacé".to_owned(), true),
+            Act::Snooze(t) => (Action::Snooze(t), t.map_or("Rappel annulé".into(), |t| format!("Rappel {}", text::full_time(t, now()))), false),
+            Act::ToggleFlag => (Action::SetFlagged(!m.row.is_flagged), String::new(), false),
+            Act::ToggleRead => (Action::SetRead(!m.row.is_read), String::new(), false),
+            Act::Label(name) => {
+                let add = !m.labels.contains(&name);
+                (Action::Label { name: name.clone(), add }, format!("Étiquette {name} {}", if add { "ajoutée" } else { "retirée" }), false)
+            }
+            Act::ToggleVip => {
+                self.store.borrow().set_vip(&m.row.from.addr, !m.row.is_vip)?;
+                win.toast(&format!("{} {}", m.row.from.display(), if m.row.is_vip { "retiré des VIP" } else { "ajouté aux VIP" }));
+                self.refresh(w);
+                win.dirty = true;
+                return Ok(true);
+            }
+            Act::DeleteForever => {
+                dialogs::confirm(&win.window, "Supprimer définitivement ?", "Cette suppression ne peut pas être annulée, ni ici ni sur le serveur.", "Supprimer", &win.sender, move || {
+                    Msg::Act(Act::DeleteForeverConfirmed)
+                });
+                return Ok(true);
+            }
+            Act::DeleteForeverConfirmed => (Action::DeleteForever, String::new(), true),
+            Act::Classify(category, mailbox, always) => {
+                self.store.borrow_mut().classify_manually(id, category, mailbox)?;
+                let from = m.row.from.addr.clone();
+                if always {
+                    self.store.borrow_mut().learn_sender(&from, category, mailbox)?;
+                } else {
+                    let toast = adw::Toast::builder()
+                        .title(glib::markup_escape_text(&format!("Toujours classer {from} en {} ?", category.label())))
+                        .button_label("Oui")
+                        .timeout(10)
+                        .build();
+                    let s = self.sender.clone();
+                    toast.connect_button_clicked(move |_| s.emit(Msg::Learn(from.clone(), category, mailbox)));
+                    win.toasts.add_toast(toast);
+                }
+                self.push();
+                self.refresh(w);
+                return Ok(false);
+            }
+        };
+        let undo = self.store.borrow_mut().apply(&[id], &action)?;
+        self.push();
+        self.refresh(w);
+        if close {
+            if !text.is_empty() && !undo.is_empty() {
+                self.toast_undo(w, &text, Msg::Undo(undo));
+            }
+            return Ok(false);
+        }
+        if !text.is_empty() && !undo.is_empty() {
+            let t = adw::Toast::builder().title(glib::markup_escape_text(&text)).button_label("Annuler").timeout(5).build();
+            let s = self.sender.clone();
+            t.connect_button_clicked(move |_| s.emit(Msg::Undo(undo.clone())));
+            win.toasts.add_toast(t);
+        }
+        win.dirty = true;
+        Ok(true)
+    }
+
+    fn window_message(&mut self, w: &mut Widgets, root: &adw::ApplicationWindow, key: i64, win: &mut MessageWindow, msg: Msg) -> Result<bool, epistola_sync::Error> {
+        let id = win.id;
+        match msg {
+            Msg::Reading(change) => {
+                change(&mut win.options);
+                win.dirty = true;
+            }
+            Msg::AlwaysImages => {
+                let m = self.message(id)?;
+                self.store.borrow().set_setting(&format!("images:{}", m.row.from.addr.to_lowercase()), "1")?;
+                win.options.images = true;
+                win.dirty = true;
+            }
+            Msg::RetryBody => {
+                let m = self.message(id)?;
+                win.body_error = None;
+                self.store.borrow().set_body_state(m.row.id, "none")?;
+                win.dirty = true;
+                self.fetch_body(&m);
+            }
+            Msg::ShowSource => {
+                if let Some(path) = self.message(id)?.eml_path {
+                    dialogs::source(&win.window, &std::fs::read(path)?);
+                }
+            }
+            Msg::Preview(part) => {
+                win.options.preview = if win.options.preview == Some(part) { None } else { Some(part) };
+                win.dirty = true;
+            }
+            Msg::OpenAttachment(_, part) => {
+                if !self.window_allowed(win, key, id, part, true, Msg::OpenAttachment(id, part))? {
+                    return Ok(true);
+                }
+                let (name, data) = self.attachment(id, part)?;
+                if danger::is_program(&name) {
+                    win.toast("Ce type de fichier peut exécuter un programme : enregistre-le si tu es sûr de sa source");
+                    return Ok(true);
+                }
+                let dir = self.paths.cache.join("ouverts").join(format!("{id}-{part}"));
+                std::fs::create_dir_all(&dir)?;
+                let file = dir.join(name);
+                std::fs::write(&file, data)?;
+                let s = win.sender.clone();
+                gtk::FileLauncher::new(Some(&gio::File::for_path(file))).launch(Some(&win.window), gio::Cancellable::NONE, move |r| {
+                    if let Err(e) = r {
+                        s.emit(Msg::Toast(format!("Ouverture impossible : {e}")));
+                    }
+                });
+            }
+            Msg::SaveAttachment(_, part) => {
+                if !self.window_allowed(win, key, id, part, false, Msg::SaveAttachment(id, part))? {
+                    return Ok(true);
+                }
+                let (name, data) = self.attachment(id, part)?;
+                let s = win.sender.clone();
+                gtk::FileDialog::builder().title("Enregistrer la pièce jointe").initial_name(name).build().save(Some(&win.window), gio::Cancellable::NONE, move |r| {
+                    if let Some(path) = r.ok().and_then(|f| f.path()) {
+                        s.emit(Msg::Toast(match std::fs::write(&path, &data) {
+                            Ok(()) => "Pièce jointe enregistrée".into(),
+                            Err(e) => format!("Enregistrement impossible : {e}"),
+                        }));
+                    }
+                });
+            }
+            Msg::SaveAll(_) => {
+                let parts: Vec<usize> = self.message(id)?.attachments.iter().filter(|a| !a.is_inline && a.mime_type != "text/calendar").map(|a| a.part).collect();
+                if let Some(part) = self.unscanned(id, &parts)? {
+                    self.window_scan_first(win, key, id, part, Msg::SaveAll(id));
+                    return Ok(true);
+                }
+                let threats: Vec<usize> = self.store.borrow().safety(id)?.iter().filter(|s| s.threat().is_some()).map(|s| s.part).collect();
+                let (blocked, parts): (Vec<_>, Vec<_>) = parts.into_iter().partition(|p| threats.contains(p));
+                parts.iter().for_each(|p| {
+                    self.cleared.remove(&(id, *p));
+                });
+                if !blocked.is_empty() {
+                    win.toast("Les fichiers infectés ne seront pas enregistrés");
+                }
+                if parts.is_empty() {
+                    return Ok(true);
+                }
+                let all = parts.into_iter().map(|p| self.attachment(id, p)).collect::<Result<Vec<_>, _>>()?;
+                let s = win.sender.clone();
+                files::save_all(&win.window, all, move |text| s.emit(Msg::Toast(text)));
+            }
+            Msg::Cleared(_, part, then) => {
+                self.cleared.insert((id, part));
+                win.sender.emit(*then);
+            }
+            Msg::Unsubscribe => {
+                let m = self.message(id)?;
+                if let Some(way) = crate::reader::unsubscribe_way(&m) {
+                    let who = m.row.from.display();
+                    let text = match &way {
+                        Way::OneClick(_) => format!("Epistola envoie la demande au site de {who}. Rien d'autre à faire."),
+                        Way::Mail { to, .. } => format!("Epistola envoie un mail de désinscription à {to}, depuis ton adresse."),
+                        Way::Page(_) => format!("{who} demande de confirmer sur sa page, qui va s'ouvrir dans ton navigateur."),
+                    };
+                    dialogs::confirm(&win.window, "Se désinscrire ?", &text, if matches!(way, Way::Page(_)) { "Ouvrir la page" } else { "Se désinscrire" }, &win.sender, move || Msg::UnsubscribeBy(id, way.clone()));
+                }
+            }
+            Msg::UnsubscribeBy(_, way) => self.unsubscribe(&win.window, id, way)?,
+            Msg::OpenLink(uri) => self.open_link(&win.window, &uri),
+            Msg::HoverLink(_) => {}
+            Msg::Reply(kind) => {
+                let m = self.message(id)?;
+                let d = self.reply_draft(&m, kind)?;
+                self.compose(&win.window, m.row.account_id, d, None, From::New)?;
+            }
+            Msg::ExpandReply => {
+                let m = self.message(id)?;
+                let mut d = self.reply_draft(&m, ReplyKind::Sender)?;
+                d.body = format!("{}{}", win.reader.reply.text(), d.body);
+                win.reader.clear_reply();
+                self.compose(&win.window, m.row.account_id, d, None, From::Text)?;
+            }
+            Msg::QuickReply(text) => {
+                let m = self.message(id)?;
+                let mut d = self.reply_draft(&m, ReplyKind::Sender)?;
+                d.body = format!("{text}{}", d.body);
+                self.sign(m.row.account_id, &mut d)?;
+                self.window_send(win, m.row.account_id, d, None, None)?;
+                win.reader.clear_reply();
+            }
+            Msg::Act(act) => return self.window_act(w, win, act),
+            Msg::PickCategory => {
+                let from = Some(self.message(id)?.row.from.addr);
+                dialogs::classify(&win.window, from, &win.sender);
+            }
+            Msg::PickFolder => {
+                let account = self.message(id)?.row.account_id;
+                dialogs::choose(&win.window, "Déplacer vers…", dialogs::move_targets(&self.store.borrow(), account), None, &win.sender);
+            }
+            Msg::PickLabel => {
+                let m = self.message(id)?;
+                let names = self.store.borrow().label_names(Some(m.row.account_id))?;
+                let items = names
+                    .into_iter()
+                    .map(|n| (if m.labels.contains(&n) { format!("✓ {n}") } else { n.clone() }, Msg::Act(Act::Label(n))))
+                    .collect();
+                dialogs::choose(&win.window, "Étiqueter…", items, Some(|n| Msg::Act(Act::Label(n))), &win.sender);
+            }
+            Msg::PickReminder => dialogs::snooze(&win.window, &win.sender),
+            Msg::Toast(text) => win.toast(&text),
+            Msg::New => self.compose(&win.window, self.default_account(), Draft::default(), None, From::New)?,
+            Msg::Security => self.preferences(root, Some("security")),
+            Msg::Signatures => {
+                root.present();
+                self.preferences(root, Some("signatures"));
+            }
+            other => self.sender.emit(other),
+        }
+        Ok(true)
     }
 
     // --- Gestes ------------------------------------------------------------
@@ -1292,16 +1789,17 @@ impl App {
             return Ok(());
         }
         let was_open = self.open.is_some_and(|o| ids.contains(&o));
-        if ids.iter().all(|id| w.list.row(*id).is_none()) {
-            if was_open {
+        if was_open {
+            if ids.iter().all(|id| w.list.row(*id).is_none()) {
                 let next: Vec<_> = next.into_iter().collect();
                 self.open = None;
                 w.list.select(&next);
                 self.selection(w, &next)?;
+            } else {
+                self.show_open(w)?;
             }
-        } else if was_open {
-            self.show_open(w)?;
         }
+        self.refresh_windows(&ids)?;
         Ok(())
     }
 
@@ -1409,7 +1907,7 @@ impl App {
         Ok(d)
     }
 
-    fn compose(&self, root: &adw::ApplicationWindow, account: AccountId, mut draft: Draft, draft_id: Option<String>, from: From) -> Outcome {
+    fn compose(&self, root: &impl IsA<gtk::Window>, account: AccountId, mut draft: Draft, draft_id: Option<String>, from: From) -> Outcome {
         if self.accounts.is_empty() {
             return Err(epistola_sync::Error::Refused("Ajoute d'abord un compte".into()));
         }
@@ -1428,7 +1926,7 @@ impl App {
         Ok(())
     }
 
-    fn resume_draft(&self, root: &adw::ApplicationWindow, m: &MessageDetail) -> Outcome {
+    fn resume_draft(&self, root: &impl IsA<gtk::Window>, m: &MessageDetail) -> Outcome {
         let (draft, id) = epistola_sync::read_draft(&self.store.borrow(), m.row.id, &self.paths.cache)?;
         self.compose(root, m.row.account_id, draft, id, From::Saved)
     }
@@ -1485,23 +1983,30 @@ impl App {
                 if self.open == Some(id) {
                     self.show_open(w)?;
                 }
+                self.refresh_windows(&[id])?;
                 self.queue_refresh();
             }
             SyncEvent::BodyFailed(id, e) => {
                 if self.open == Some(id) {
-                    self.body_error = Some(e);
+                    self.body_error = Some(e.clone());
                     self.show_open(w)?;
                 }
+                for win in self.windows.values_mut().filter(|win| win.id == id) {
+                    win.body_error = Some(e.clone());
+                }
+                self.refresh_windows(&[id])?;
             }
             SyncEvent::Antivirus(state) => self.antivirus_changed(w, state)?,
             SyncEvent::Scanned(id) => {
                 if self.open == Some(id) {
                     self.show_files(w)?;
                 }
+                self.refresh_scanned_windows(id)?;
             }
             SyncEvent::Threat(id, name) => {
                 let from = self.store.borrow().message(id)?.row.from;
                 self.toast(w, &format!("Menace détectée dans un mail de {} : {name}", from.display()));
+                self.refresh_windows(&[id])?;
                 self.queue_refresh();
             }
             SyncEvent::ActionFailed(e) => self.toast(w, &e),
@@ -1585,7 +2090,7 @@ impl App {
         }
     }
 
-    fn unsubscribe(&mut self, root: &adw::ApplicationWindow, id: MessageId, way: Way) -> Outcome {
+    fn unsubscribe(&mut self, root: &impl IsA<gtk::Window>, id: MessageId, way: Way) -> Outcome {
         if self.demo {
             self.sender.emit(Msg::Unsubscribed(id));
             return Ok(());
@@ -1612,7 +2117,7 @@ impl App {
         Ok(())
     }
 
-    fn open_link(&self, root: &adw::ApplicationWindow, uri: &str) {
+    fn open_link(&self, root: &impl IsA<gtk::Window>, uri: &str) {
         let scheme = uri.split(':').next().unwrap_or("").to_ascii_lowercase();
         if scheme == "mailto" {
             let to = uri[7..].split('?').next().unwrap_or("");
@@ -1752,7 +2257,7 @@ fn build(root: &adw::ApplicationWindow, s: &Sender<Msg>, list_width: i32, app: &
     small.add_setter(&search, "width-request", Some(&150.to_value()));
     small.add_setter(&name, "visible", Some(&false.to_value()));
     small.add_setter(&paned, "position", Some(&440.to_value()));
-    // Ces gestes restent au clavier et dans le panneau de lecture.
+    // Ces gestes restent au clavier, dans le panneau et dans la fenêtre de lecture.
     for b in &spare {
         small.add_setter(b, "visible", Some(&false.to_value()));
     }
@@ -1762,9 +2267,9 @@ fn build(root: &adw::ApplicationWindow, s: &Sender<Msg>, list_width: i32, app: &
     Widgets { toasts, paned, split, sidebar, list, reader, search, status, needs_selection }
 }
 
-fn actions(root: &adw::ApplicationWindow, s: &Sender<Msg>) {
-    let app = relm4::main_application();
-    let list: Vec<(&str, Msg, &[&str])> = vec![
+/// Actions de la fenêtre principale, et de chaque fenêtre de lecture.
+pub(crate) fn action_list() -> Vec<(&'static str, Msg, &'static [&'static str])> {
+    vec![
         ("new", Msg::New, &["<Ctrl>n"]),
         ("reply", Msg::Reply(ReplyKind::Sender), &["<Ctrl>r"]),
         ("reply-all", Msg::Reply(ReplyKind::All), &["<Ctrl><Shift>r"]),
@@ -1792,8 +2297,12 @@ fn actions(root: &adw::ApplicationWindow, s: &Sender<Msg>) {
         ("help", Msg::Help, &["F1"]),
         ("about", Msg::About, &[]),
         ("quit", Msg::Quit, &["<Ctrl>q"]),
-    ];
-    for (name, msg, accels) in list {
+    ]
+}
+
+fn actions(root: &adw::ApplicationWindow, s: &Sender<Msg>) {
+    let app = relm4::main_application();
+    for (name, msg, accels) in action_list() {
         let a = gio::SimpleAction::new(name, None);
         let (s, window) = (s.clone(), root.downgrade());
         a.connect_activate(move |_, _| {
@@ -1833,6 +2342,7 @@ fn keys(root: &adw::ApplicationWindow, s: &Sender<Msg>) {
             match key {
                 Key::j | Key::Down => Msg::Step(1),
                 Key::k | Key::Up => Msg::Step(-1),
+                Key::Return | Key::KP_Enter => Msg::Activate,
                 Key::e => Msg::Act(Act::Archive),
                 Key::Delete => Msg::Act(Act::Trash),
                 Key::f => Msg::Act(Act::ToggleFlag),
