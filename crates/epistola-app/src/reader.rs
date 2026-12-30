@@ -39,6 +39,9 @@ pub struct Reader {
     head: gtk::Box,
     middle: gtk::Box,
     media: gtk::Box,
+    scroll: gtk::ScrolledWindow,
+    /// Message affiché : un autre s'ouvre à son début, le même garde sa position.
+    shown: Option<i64>,
     /// Lecteurs affichés, gardés tels quels tant que le message ne change pas.
     playing: Option<(i64, bool, Vec<Media>)>,
     tail: gtk::Box,
@@ -88,14 +91,16 @@ impl Reader {
         for w in [&head, &middle, &tail, &media] {
             page.append(w);
         }
-        content.append(&gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&page).build());
+        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&page).build();
+        content.append(&scroll);
         content.append(&reply_bar);
         root.add_named(&content, Some("message"));
-        Self { root, many, reply, reply_bar, head, middle, media, playing: None, tail, web: None, safety: Vec::new(), antivirus: Antivirus::Unknown, breaches: Vec::new(), has_logo: false, tools: true, sender: sender.clone() }
+        Self { root, many, reply, reply_bar, head, middle, media, scroll, shown: None, playing: None, tail, web: None, safety: Vec::new(), antivirus: Antivirus::Unknown, breaches: Vec::new(), has_logo: false, tools: true, sender: sender.clone() }
     }
 
     /// Retire les lecteurs : le son s'arrête avec eux.
     fn stop_media(&mut self) {
+        release_focus(&self.media);
         clear(&self.media);
         self.media.set_visible(false);
         self.playing = None;
@@ -119,11 +124,13 @@ impl Reader {
     /// Sans message ouvert, la liste prend toute la place.
     pub fn show_none(&mut self) {
         self.stop_media();
+        self.shown = None;
         self.root.set_visible(false);
     }
 
     pub fn show_many(&mut self, count: usize) {
         self.stop_media();
+        self.shown = None;
         self.many.set_label(&match count {
             0 => "Coche les messages à traiter".to_owned(),
             1 => "1 message sélectionné".to_owned(),
@@ -137,7 +144,11 @@ impl Reader {
     pub fn show(&mut self, m: &MessageDetail, thread: &[ThreadItem], o: Options, players: Option<bool>, logo: Option<&gdk::Texture>, error: Option<&str>) {
         let now = epistola_store::now();
         self.has_logo = logo.is_some();
+        if self.shown.replace(m.row.id) != Some(m.row.id) {
+            self.scroll.vadjustment().set_value(0.0);
+        }
         for b in [&self.head, &self.middle, &self.tail] {
+            release_focus(b);
             clear(b);
         }
         self.root.set_visible_child_name("message");
@@ -339,6 +350,7 @@ impl Reader {
 
     /// Pièces jointes et invitation, rafraîchies seules quand l'antivirus a fini.
     pub fn show_files(&self, m: &MessageDetail, o: Options) {
+        release_focus(&self.tail);
         clear(&self.tail);
         let (now, s) = (epistola_store::now(), &self.sender);
         let spam = m.folder.role == Some(FolderRole::Spam);

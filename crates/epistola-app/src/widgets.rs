@@ -39,6 +39,16 @@ pub fn clear(b: &gtk::Box) {
     }
 }
 
+/// À appeler avant de retirer des widgets d'une zone qui défile : si l'un d'eux a le
+/// focus (un bouton qu'on vient de cliquer), GTK le donnerait au suivant, souvent le
+/// corps du message, et ferait défiler jusqu'à lui.
+pub fn release_focus(area: &impl IsA<gtk::Widget>) {
+    if let Some(root) = area.root()
+        && root.focus().is_some_and(|f| f.is_ancestor(area) || &f == area.upcast_ref::<gtk::Widget>()) {
+            root.set_focus(None::<&gtk::Widget>);
+        }
+}
+
 pub fn set_class(w: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     if on { w.add_css_class(class) } else { w.remove_css_class(class) }
 }

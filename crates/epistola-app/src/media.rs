@@ -37,6 +37,7 @@ pub fn card(m: &Media, load_now: bool, sender: &Sender<Msg>) -> gtk::Box {
         let (m, sender, target) = (m.clone(), sender.clone(), card.downgrade());
         show.connect_clicked(move |b| {
             if let Some(card) = target.upgrade() {
+                release_focus(b);
                 card.remove(b);
                 load(&card, &m, &sender);
             }
