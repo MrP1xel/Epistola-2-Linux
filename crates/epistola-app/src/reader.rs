@@ -96,6 +96,7 @@ impl Reader {
 
     /// Retire les lecteurs : le son s'arrête avec eux.
     fn stop_media(&mut self) {
+        release_focus(&self.media);
         clear(&self.media);
         self.media.set_visible(false);
         self.playing = None;
@@ -138,6 +139,7 @@ impl Reader {
         let now = epistola_store::now();
         self.has_logo = logo.is_some();
         for b in [&self.head, &self.middle, &self.tail] {
+            release_focus(b);
             clear(b);
         }
         self.root.set_visible_child_name("message");
@@ -339,6 +341,7 @@ impl Reader {
 
     /// Pièces jointes et invitation, rafraîchies seules quand l'antivirus a fini.
     pub fn show_files(&self, m: &MessageDetail, o: Options) {
+        release_focus(&self.tail);
         clear(&self.tail);
         let (now, s) = (epistola_store::now(), &self.sender);
         let spam = m.folder.role == Some(FolderRole::Spam);

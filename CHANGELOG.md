@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.0-alpha.18 · 30 décembre 2026
+
+- « Toujours pour cet expéditeur » et « Afficher » (images distantes) ne renvoient plus à la fin du message : la lecture reste au même endroit. Même correction pour les autres boutons du message, comme « Détails » ou l'aperçu d'une pièce jointe
+
 ## 2.0.0-alpha.17 · 28 décembre 2026
 
 - Un double-clic sur un message de la liste l'ouvre dans une fenêtre indépendante, à la même apparence que la fenêtre de rédaction : cadre rouge cire, barre rouge en haut et contenu sur papier
